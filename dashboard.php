@@ -1,12 +1,17 @@
 <?php
-// ══════════════════════════════════════════════════════════════
-// dashboard.php — Tabby CX Training Platform
-// Thin HTML shell: auth check + React app bootstrap.
-// All API handlers are in api_index.php (served via /api/).
-// ══════════════════════════════════════════════════════════════
-ini_set('display_errors', 0);
-ini_set('display_startup_errors', 0);
-ini_set('log_errors', 1);
+/**
+ * dashboard.php — Tabby CX Training Platform
+ * Professional Refactored Version (May 2026)
+ *
+ * Thin HTML shell: auth check + React app bootstrap.
+ * All API handlers are in api_index.php.
+ */
+
+declare(strict_types=1);
+
+ini_set('display_errors', '0');
+ini_set('display_startup_errors', '0');
+ini_set('log_errors', '1');
 error_reporting(E_ALL);
 
 // ── SESSION ────────────────────────────────────────────────────
@@ -26,7 +31,7 @@ if (!$userId) {
     header('Location: /index.php', true, 302); exit;
 }
 
-// Only trainer/staff roles may view this page; trainees use /index.php
+// Only trainer/staff roles may view this page
 $trainerRoles = ['trainer','training_lead','coordinator','manager','om','tl','admin'];
 if (!in_array($userRole, $trainerRoles, true)) {
     header('Location: /index.php', true, 302); exit;
