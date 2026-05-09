@@ -1,0 +1,54 @@
+# Tabby CX Training Platform - Professional .gitignore
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+.training.db
+
+# Logs & Debug
+*.log
+logs/
+debug.log
+error_log
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
+
+# Dependencies
+node_modules/
+vendor/
+composer.lock
+
+# Build artifacts (keep dist/ for deployment)
+# dist/ is committed because this is a PHP + pre-built React app
+
+# Temporary files
+*.tmp
+*.temp
+cache/
+
+# Backup files
+*.bak
+*.backup
+
+# IDE
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# Misc
+.phpunit.result.cache
+coverage/
