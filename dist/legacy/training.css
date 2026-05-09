@@ -1,0 +1,168 @@
+@font-face{font-weight:400;font-family:Inter;font-style:normal;src:url(https://cdn.tabby.ai/static/fonts/Inter-Regular-c4ee010283257e32794904692383b8da3fd4a760.woff2) format("woff2")}
+@font-face{font-weight:500;font-family:Inter;font-style:normal;src:url(https://cdn.tabby.ai/static/fonts/Inter-Medium-5c912135b6fbcff59b025194faa5085c49972368.woff2) format("woff2")}
+@font-face{font-weight:600;font-family:Inter;font-style:normal;src:url(https://cdn.tabby.ai/static/fonts/Inter-SemiBold-850538279b640a7f8ab5a812776c7b827ea61830.woff2) format("woff2")}
+@font-face{font-weight:700;font-family:Inter;font-style:normal;src:url(https://cdn.tabby.ai/static/fonts/Inter-Bold-0b1c5c805bc14a27d0f385af76e77969f5254ad6.woff2) format("woff2")}
+
+:root{
+  --tui-chrome-0:#fff;
+  --tui-chrome-50:#f2f5f7;
+  --tui-chrome-100:#e9eff5;
+  --tui-chrome-200:#d8e0eb;
+  --tui-chrome-300:#b8c3d1;
+  --tui-chrome-400:#7f8b99;
+  --tui-chrome-500:#546170;
+  --tui-chrome-600:#3e4a59;
+  --tui-chrome-700:#2c3540;
+  --tui-chrome-800:#1d2329;
+  --tui-chrome-900:#11151a;
+  --tui-tabby-green-50:#edfaf1;
+  --tui-tabby-green-100:#dbffe7;
+  --tui-tabby-green-300:#77eda6;
+  --tui-tabby-green-400:#31cc7e;
+  --tui-tabby-green-500:#179958;
+  --tui-tabby-green-600:#007038;
+  --tui-iris-50:#faf2ff;
+  --tui-iris-100:#f2e8ff;
+  --tui-iris-300:#ccb1fa;
+  --tui-iris-500:#7b3af2;
+  --tui-iris-600:#5d21de;
+  --tui-lipstick-50:#fff0ee;
+  --tui-lipstick-100:#ffe6e3;
+  --tui-lipstick-300:#ffa9a8;
+  --tui-lipstick-500:#e81e40;
+  --tui-honey-50:#fffae0;
+  --tui-honey-300:#ffe16b;
+  --tabby-green:#179958;
+  --tabby-green-bg:#edfaf1;
+  --green:#179958;
+  --white:#fff;
+  --bg-minor:#f2f5f7;
+  --bg-page:#f2f5f7;
+  --bg-card:#fff;
+  --text-major:#1d2329;
+  --text-secondary:#546170;
+  --text-minor:#7f8b99;
+  --text-placeholder:#b8c3d1;
+  --line:#d8e0eb;
+  --line-soft:#e9eff5;
+  --line-faint:#f2f5f7;
+  --gray-50:#f2f5f7;
+  --gray-100:#e9eff5;
+  --gray-200:#d8e0eb;
+  --gray-300:#b8c3d1;
+  --gray-400:#7f8b99;
+  --gray-500:#546170;
+  --gray-600:#3e4a59;
+  --gray-700:#2c3540;
+  --gray-800:#1d2329;
+  --red:#e81e40;
+  --red-bg:#ffe6e3;
+  --purple:#5d21de;
+  --purple-bg:#faf2ff;
+  --font:Inter,Arial,sans-serif;
+  --arabic:Inter,"Noto Sans Arabic",Arial,sans-serif;
+  --mono:"JetBrains Mono",Consolas,monospace;
+  --r:8px;
+  --r-sm:6px;
+  --r-xs:4px;
+  --shadow-sm:0 1px 2px rgba(29,35,41,.06);
+  --shadow-md:0 8px 24px rgba(29,35,41,.12);
+}
+
+*,
+*::before,
+*::after{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#f2f5f7;color:#1d2329;font-family:var(--font);font-size:13px;font-weight:500;line-height:17px;letter-spacing:0;-webkit-font-smoothing:antialiased;text-rendering:geometricPrecision}
+button,input,textarea,select{font:inherit;letter-spacing:inherit}
+button{cursor:pointer}
+a{color:#5d21de}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-thumb{background:#d8e0eb;border-radius:999px}
+::-webkit-scrollbar-track{background:transparent}
+
+/* Auth and simple system surfaces */
+#view-login,.login-view{min-height:100vh;background:#f2f5f7}
+.login-wrap{min-height:100vh;display:grid;place-items:center;padding:24px}
+.login-card{width:min(100%,380px);background:#fff;border:1px solid #d8e0eb;border-radius:12px;box-shadow:0 8px 24px rgba(29,35,41,.08);padding:30px}
+
+/* UPDATED LOGO STYLES */
+.login-logo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 32px;
+  color: #11151a;
+  letter-spacing: 0;
+  text-align: center;
+}
+.login-logo-mark {
+  width: 52px;
+  height: 52px;
+  display: block;
+  flex: 0 0 52px;
+  object-fit: contain;
+}
+.login-logo-text{font-size:23px;font-weight:800;line-height:28px;color:#11151a;letter-spacing:-.3px}
+/* END UPDATED LOGO STYLES */
+
+.step{display:none}
+.step.active{display:block}
+.login-title{font-size:22px;line-height:28px;font-weight:800;color:#11151a;margin:0 0 6px}
+.login-sub{font-size:14px;line-height:20px;color:#7f8b99;margin:0 0 20px;font-weight:500}
+.field-wrap{margin-bottom:16px}
+.field-wrap label,.field-label{display:block;font-size:12px;line-height:16px;font-weight:700;color:#546170;margin:0 0 7px}
+.field-wrap input,.field-wrap select,.field-input{width:100%;height:44px;border:1px solid #d8e0eb;border-radius:8px;background:#fff;color:#1d2329;padding:0 12px;outline:none;font-size:14px;font-weight:500}
+.field-wrap input:focus,.field-wrap select:focus,.field-input:focus{border-color:#179958;box-shadow:0 0 0 3px rgba(23,153,88,.12)}
+.field-wrap input.error,.field-input.error{border-color:#e81e40;box-shadow:0 0 0 3px rgba(232,30,64,.1)}
+.field-error{display:none;margin-top:6px;color:#e81e40;font-size:12px;line-height:16px;font-weight:600}
+.field-error.show{display:block}
+.btn-primary,.btn-next,.btn-new-session{height:40px;border:0;border-radius:8px;background:#179958;color:#fff;font-size:13px;font-weight:700;padding:0 16px;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none}
+.btn-primary:hover,.btn-next:hover,.btn-new-session:hover{background:#31cc7e}
+
+/* ── Keyframe for spinners ── */
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ── Top navigation bar ── */
+#view-app{display:flex;flex-direction:column;height:100vh;overflow:hidden}
+.topbar{height:44px;display:flex;align-items:center;background:#fff;border-bottom:1px solid var(--line);flex-shrink:0;position:relative;z-index:10}
+.topbar-left{display:flex;align-items:center;height:100%;flex:1;overflow:hidden}
+.topbar-right{display:flex;align-items:center;gap:8px;padding:0 12px;flex-shrink:0}
+.topbar-ticket-tab{display:flex;align-items:center;gap:6px;height:100%;padding:0 14px;cursor:pointer;color:var(--tui-chrome-400);font-size:12px;font-weight:500;border-bottom:2px solid transparent;white-space:nowrap;position:relative;user-select:none}
+.topbar-ticket-tab.active{color:var(--tui-chrome-800);border-bottom-color:var(--tabby-green);font-weight:600}
+.topbar-ticket-tab:hover{background:var(--gray-50)}
+.topbar-tab-title{font-size:11px;max-width:130px;overflow:hidden;text-overflow:ellipsis}
+.topbar-tab-badge{font-size:10px;padding:2px 6px;border-radius:99px;background:var(--gray-100);color:var(--gray-500);font-weight:600}
+.topbar-tab-badge.gen{background:var(--tui-iris-100);color:var(--tui-iris-500)}
+.topbar-online-dot{width:7px;height:7px;border-radius:50%;background:var(--tabby-green);display:inline-block;flex-shrink:0}
+.topbar-user-btn{display:flex;align-items:center;gap:6px;cursor:pointer;padding:4px 8px;border-radius:6px}
+.topbar-user-btn:hover{background:var(--gray-50)}
+.topbar-user-email{font-size:11px;color:var(--tui-chrome-500);font-weight:500;max-width:160px;overflow:hidden;text-overflow:ellipsis}
+.topbar-chevron{color:var(--tui-chrome-400);line-height:1}
+
+/* ── Ticket status dropdown (hidden by default, shown with .open) ── */
+.ticket-status-menu{display:none;position:fixed;z-index:9999;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 16px rgba(29,35,41,.12);min-width:140px;overflow:hidden}
+.ticket-status-menu.open{display:block}
+.ticket-status-item{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;font-size:13px;color:var(--tui-chrome-700)}
+.ticket-status-item:hover{background:var(--gray-50)}
+.ticket-status-item.disabled{opacity:.5;cursor:default;pointer-events:none}
+.ticket-status-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+
+/* ── Main app layout ── */
+.app-wrap{display:flex;flex-direction:column;flex:1;overflow:hidden}
+.crm-layout{display:flex;flex:1;overflow:hidden;min-height:0}
+.chat-wrapper{flex:1;display:flex;overflow:hidden;min-width:0}
+.details-panel{width:280px;flex-shrink:0;border-left:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden;background:#fff}
+
+/* ── Progress bar ── */
+.progress-bar{display:flex;align-items:center;gap:10px;padding:8px 14px;background:#fff;border-bottom:1px solid var(--line);flex-shrink:0}
+.progress-label{font-size:11px;font-weight:600;color:var(--tui-chrome-400);white-space:nowrap}
+.progress-track{flex:1;height:4px;background:var(--gray-100);border-radius:99px;overflow:hidden}
+.progress-fill{height:100%;background:var(--tabby-green);border-radius:99px;transition:width .4s}
+.progress-pct{font-size:11px;font-weight:600;color:var(--tui-chrome-500);white-space:nowrap}
+
+/* ── Details panel tabs ── */
+.details-tabs{display:flex;align-items:center;border-bottom:1px solid var(--line);background:#fff;flex-shrink:0;height:36px;overflow:hidden}
+.details-top-tab{height:100%;padding:0 10px;font-size:11px;font-weight:600;color:var(--tui-chrome-400);border:none;background:none;cursor:pointer;border-bottom:2px solid transparent;white-space:nowrap}
+.details-top-tab.active,.details-top-tab[data-active]{color:var(--tabby-green);border-bottom-color:var(--tabby-green)}
+.btn-primary:disabled,.btn-next:disabled{opacity:.55;cursorSorry, something went wrong. Please try your request again.
