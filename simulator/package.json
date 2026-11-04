@@ -1,0 +1,36 @@
+{
+  "name": "tby-cx-simulator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "CX training simulator: Pay Later, Saudi Arabia, fictional training data.",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "vite build",
+    "server": "node --disable-warning=ExperimentalWarning server/index.js",
+    "start": "vite build && node --disable-warning=ExperimentalWarning server/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/",
+    "test:postgres": "node --disable-warning=ExperimentalWarning --import ./tests/use-pglite.js --test tests/"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.15",
+    "@vitejs/plugin-react": "^6.2.1",
+    "vite": "^8.3.5"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.4.0",
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
+    "@fontsource/inter": "^5.3.0",
+    "@mui/icons-material": "^9.5.0",
+    "@mui/material": "^9.5.0",
+    "@vercel/functions": "^3.10.6",
+    "express": "^5.3.0",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.5"
+  }
+}

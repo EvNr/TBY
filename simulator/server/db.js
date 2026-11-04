@@ -1,0 +1,197 @@
+// db.js: storage. Postgres when DATABASE_URL or POSTGRES_URL is set (Vercel), otherwise a local
+// SQLite file through Node's built-in driver. All SQL here and in the other server files is written
+// to run on both, and placeholders are always "?". Vercel functions share no memory or disk, so any
+// state that must survive between requests lives in this database.
+
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+export const DATA_DIR = process.env.TBY_DATA_DIR || path.join(here, '..', 'data');
+export const isHosted = () => Boolean(process.env.DATABASE_URL || process.env.POSTGRES_URL);
+
+const toDollar = (sql) => {
+  let n = 0;
+  return sql.replace(/\?/g, () => `$${++n}`);
+};
+
+async function openSqlite() {
+  const { DatabaseSync } = await import('node:sqlite');
+  mkdirSync(DATA_DIR, { recursive: true });
+  const conn = new DatabaseSync(path.join(DATA_DIR, 'simulator.db'));
+  conn.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+  return {
+    kind: 'sqlite',
+    all: async (sql, params) => conn.prepare(sql).all(...params),
+    get: async (sql, params) => conn.prepare(sql).get(...params),
+    run: async (sql, params) => ({ changes: Number(conn.prepare(sql).run(...params).changes) }),
+    migrate: async (statements) => {
+      for (const sql of statements) conn.exec(sql);
+    },
+    close: async () => conn.close(),
+  };
+}
+
+async function openPostgres() {
+  const { default: pg } = await import('pg');
+  // COUNT and numeric results arrive as strings by default.
+  pg.types.setTypeParser(20, Number);
+  pg.types.setTypeParser(1700, Number);
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL || process.env.POSTGRES_URL, max: 3, idleTimeoutMillis: 10000, connectionTimeoutMillis: 5000, allowExitOnIdle: true });
+  // Without a listener, a dropped idle connection would crash the whole instance.
+  pool.on('error', (err) => console.error('[db] idle connection error:', err.message));
+  return {
+    kind: 'postgres',
+    all: async (sql, params) => (await pool.query(toDollar(sql), params)).rows,
+    get: async (sql, params) => (await pool.query(toDollar(sql), params)).rows[0],
+    run: async (sql, params) => ({ changes: (await pool.query(toDollar(sql), params)).rowCount ?? 0 }),
+    // Skip all this once the tables exist, because it takes locks on every cold start. The advisory
+    // lock stops two instances creating the tables at once, which Postgres can reject.
+    migrate: async (statements) => {
+      const done = (await pool.query("SELECT to_regclass('audit_log') AS t")).rows[0].t;
+      if (done) return;
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT pg_advisory_xact_lock(727401)');
+        for (const sql of statements) await client.query(sql);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+    close: () => pool.end(),
+  };
+}
+
+// In-memory Postgres, so the tests can prove the SQL works there without a server.
+async function openPglite() {
+  const { PGlite, types } = await import('@electric-sql/pglite');
+  const conn = new PGlite({ parsers: { [types.INT8]: Number, [types.NUMERIC]: Number } });
+  return {
+    kind: 'postgres',
+    all: async (sql, params) => (await conn.query(toDollar(sql), params)).rows,
+    get: async (sql, params) => (await conn.query(toDollar(sql), params)).rows[0],
+    run: async (sql, params) => ({ changes: (await conn.query(toDollar(sql), params)).affectedRows ?? 0 }),
+    migrate: async (statements) => {
+      for (const sql of statements) await conn.query(sql);
+    },
+    close: () => conn.close(),
+  };
+}
+
+const TABLES = (idColumn, realType) => [
+  `CREATE TABLE IF NOT EXISTS users (
+    id ${idColumn},
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin','trainee')),
+    secret_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+    cohort TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_active_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    active_ticket_id BIGINT
+  )`,
+  `CREATE TABLE IF NOT EXISTS login_attempts (
+    key TEXT PRIMARY KEY,
+    count INTEGER NOT NULL,
+    locked_until TEXT,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS tickets (
+    id ${idColumn},
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    scenario_id TEXT NOT NULL,
+    lang TEXT NOT NULL,
+    mood TEXT NOT NULL,
+    customer_name TEXT NOT NULL,
+    stage TEXT NOT NULL DEFAULT 'OP',
+    status TEXT NOT NULL DEFAULT 'open',
+    ctx_json TEXT NOT NULL,
+    account_json TEXT NOT NULL,
+    conversation_json TEXT NOT NULL,
+    activity_json TEXT NOT NULL DEFAULT '[]',
+    evaluation_json TEXT,
+    score INTEGER,
+    customer_typing INTEGER NOT NULL DEFAULT 0,
+    nudges INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 0,
+    opened_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_tickets_user ON tickets(user_id, status)',
+  `CREATE TABLE IF NOT EXISTS ai_usage (
+    day TEXT NOT NULL,
+    model TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    calls INTEGER NOT NULL DEFAULT 0,
+    input_tokens BIGINT NOT NULL DEFAULT 0,
+    output_tokens BIGINT NOT NULL DEFAULT 0,
+    cost_usd ${realType} NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, model, purpose)
+  )`,
+  `CREATE TABLE IF NOT EXISTS audit_log (
+    id ${idColumn},
+    ts TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT ''
+  )`,
+];
+
+// A local database made by an earlier version of the app lacks these columns.
+async function upgradeOldSqlite(d) {
+  const columns = (await d.all('PRAGMA table_info(tickets)', [])).map((c) => c.name);
+  if (!columns.includes('version')) await d.run('ALTER TABLE tickets ADD COLUMN version INTEGER NOT NULL DEFAULT 0', []);
+  if (!columns.includes('score')) {
+    await d.run('ALTER TABLE tickets ADD COLUMN score INTEGER', []);
+    await d.run("UPDATE tickets SET score=json_extract(evaluation_json,'$.score') WHERE evaluation_json IS NOT NULL", []);
+  }
+}
+
+let driverPromise = null;
+function driver() {
+  if (!driverPromise) {
+    driverPromise = (async () => {
+      const d = process.env.TBY_TEST_DB === 'pglite' ? await openPglite() : isHosted() ? await openPostgres() : await openSqlite();
+      const tables = d.kind === 'sqlite' ? TABLES('INTEGER PRIMARY KEY AUTOINCREMENT', 'REAL') : TABLES('BIGSERIAL PRIMARY KEY', 'DOUBLE PRECISION');
+      await d.migrate(tables);
+      if (d.kind === 'sqlite') await upgradeOldSqlite(d);
+      return d;
+    })();
+    // Let the next request retry if the database was briefly unreachable.
+    driverPromise.catch(() => {
+      driverPromise = null;
+    });
+  }
+  return driverPromise;
+}
+
+export const db = {
+  all: async (sql, ...params) => (await driver()).all(sql, params),
+  get: async (sql, ...params) => (await driver()).get(sql, params),
+  run: async (sql, ...params) => (await driver()).run(sql, params),
+};
+
+export async function closeDb() {
+  if (driverPromise) await (await driverPromise).close();
+  driverPromise = null;
+}
+
+export const nowIso = () => new Date().toISOString();
+
+export async function audit(actor, action, target = '') {
+  await db.run('INSERT INTO audit_log (ts, actor, action, target) VALUES (?,?,?,?)', nowIso(), actor, action, target);
+}

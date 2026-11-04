@@ -1,0 +1,437 @@
+// Admin: grant and remove trainee access, see results, manage admins, review training values.
+import React, { useCallback, useEffect, useState } from 'react';
+import Box from '@mui/material/Box';
+import Typography from '@mui/material/Typography';
+import Paper from '@mui/material/Paper';
+import Tabs from '@mui/material/Tabs';
+import Tab from '@mui/material/Tab';
+import Button from '@mui/material/Button';
+import TextField from '@mui/material/TextField';
+import Switch from '@mui/material/Switch';
+import Table from '@mui/material/Table';
+import TableBody from '@mui/material/TableBody';
+import TableCell from '@mui/material/TableCell';
+import TableContainer from '@mui/material/TableContainer';
+import TableHead from '@mui/material/TableHead';
+import TableRow from '@mui/material/TableRow';
+import Dialog from '@mui/material/Dialog';
+import DialogTitle from '@mui/material/DialogTitle';
+import DialogContent from '@mui/material/DialogContent';
+import DialogActions from '@mui/material/DialogActions';
+import Alert from '@mui/material/Alert';
+import Chip from '@mui/material/Chip';
+import Tooltip from '@mui/material/Tooltip';
+import IconButton from '@mui/material/IconButton';
+import LinearProgress from '@mui/material/LinearProgress';
+import PersonAddAltOutlined from '@mui/icons-material/PersonAddAltOutlined';
+import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined';
+import KeyOutlined from '@mui/icons-material/KeyOutlined';
+import AssessmentOutlined from '@mui/icons-material/AssessmentOutlined';
+import { api } from '../api.js';
+import { c } from '../theme.js';
+import { fmtDmyTime } from '../crm/common.jsx';
+
+const card = { p: 2.5, borderRadius: 3.5 };
+const dark = { bgcolor: c.dark, '&:hover': { bgcolor: '#000' } };
+
+function CredentialsDialog({ creds, onClose }) {
+  const [copied, setCopied] = useState('');
+  if (!creds) return null;
+  const text = creds.map((x) => `${x.displayName}\nUsername: ${x.username}\nAccess code: ${x.accessCode}`).join('\n\n');
+  return (
+    <Dialog open onClose={onClose} fullWidth maxWidth="sm">
+      <DialogTitle sx={{ fontWeight: 600 }}>Access details</DialogTitle>
+      <DialogContent>
+        <Alert severity="warning" sx={{ mb: 2 }}>Copy these now and share them privately. Access codes are shown only once.</Alert>
+        <TableContainer sx={{ border: `1px solid ${c.line}`, borderRadius: 2 }}>
+          <Table size="small">
+            <TableHead><TableRow><TableCell>Name</TableCell><TableCell>Username</TableCell><TableCell>Access code</TableCell></TableRow></TableHead>
+            <TableBody>
+              {creds.map((x) => (
+                <TableRow key={x.username}>
+                  <TableCell>{x.displayName}</TableCell>
+                  <TableCell>{x.username}</TableCell>
+                  <TableCell sx={{ fontFamily: 'Consolas, monospace', fontWeight: 600 }}>{x.accessCode}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button startIcon={<ContentCopyOutlined />} onClick={() => navigator.clipboard.writeText(text).then(() => setCopied('Copied'), () => setCopied('Could not copy. Select the text instead.'))} sx={{ color: c.text }}>{copied || 'Copy all'}</Button>
+        <Button variant="contained" onClick={onClose} sx={dark}>Done</Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+function AddTraineesDialog({ open, onClose, onCreated }) {
+  const [names, setNames] = useState('');
+  const [cohort, setCohort] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function submit() {
+    setBusy(true);
+    setError('');
+    try {
+      const d = await api.post('/api/admin/trainees', { names: names.split('\n'), cohort });
+      setNames('');
+      onCreated(d.created);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+      <DialogTitle sx={{ fontWeight: 600 }}>Grant access</DialogTitle>
+      <DialogContent>
+        {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+        <Typography sx={{ fontSize: 14, color: c.label, mb: 2 }}>Trainees sign in with a username and access code. No email address or Tabby account is needed.</Typography>
+        <TextField label="Trainee names, one per line" multiline minRows={4} fullWidth value={names} onChange={(e) => setNames(e.target.value)} sx={{ mb: 2 }} />
+        <TextField label="Cohort (optional)" fullWidth value={cohort} onChange={(e) => setCohort(e.target.value)} />
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button onClick={onClose} sx={{ color: c.text }}>Cancel</Button>
+        <Button variant="contained" disabled={busy || !names.trim()} onClick={submit} sx={dark}>Create access</Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+function ResultsDialog({ trainee, onClose }) {
+  const [rows, setRows] = useState(null);
+  const [ticket, setTicket] = useState(null);
+  useEffect(() => {
+    if (trainee) api.get(`/api/admin/trainees/${trainee.id}/results`).then((d) => setRows(d.results)).catch(() => setRows([]));
+  }, [trainee]);
+  if (!trainee) return null;
+  return (
+    <Dialog open onClose={onClose} fullWidth maxWidth="lg">
+      <DialogTitle sx={{ fontWeight: 600 }}>{trainee.displayName}: tickets and scores</DialogTitle>
+      <DialogContent>
+        {!rows ? <LinearProgress /> : rows.length === 0 ? <Typography sx={{ color: c.label }}>No tickets yet.</Typography> : (
+          <TableContainer sx={{ border: `1px solid ${c.line}`, borderRadius: 2, mb: 2 }}>
+            <Table size="small">
+              <TableHead><TableRow><TableCell>Scenario</TableCell><TableCell>Customer</TableCell><TableCell>Language, channel</TableCell><TableCell>Stage</TableCell><TableCell>Opened</TableCell><TableCell align="right">Score</TableCell><TableCell /></TableRow></TableHead>
+              <TableBody>
+                {rows.map((r) => (
+                  <TableRow key={r.id} hover>
+                    <TableCell>{r.title}</TableCell>
+                    <TableCell>{r.mood}</TableCell>
+                    <TableCell>{r.lang === 'ar' ? 'Arabic' : 'English'}, {r.channel === 'email' ? 'Email' : 'Chat'}</TableCell>
+                    <TableCell>{r.stage}</TableCell>
+                    <TableCell>{fmtDmyTime(r.openedAt)}</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 600 }}>{r.score ?? '—'}</TableCell>
+                    <TableCell align="right"><Button size="small" onClick={() => api.get(`/api/admin/tickets/${r.id}`).then((d) => setTicket(d.ticket))}>Open</Button></TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        )}
+        {ticket && (
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 2 }}>
+            <Box>
+              <Typography sx={{ fontWeight: 600, mb: 1 }}>Conversation</Typography>
+              <Box sx={{ border: `1px solid ${c.line}`, borderRadius: 2, p: 1.5, maxHeight: 360, overflowY: 'auto' }}>
+                {ticket.conversation.filter((m) => m.role !== 'system').map((m) => (
+                  <Typography key={m.id} dir="auto" sx={{ fontSize: 13.5, mb: 0.75, bgcolor: m.role === 'note' ? c.note : 'transparent' }}><b>{m.role}:</b> {m.text}</Typography>
+                ))}
+              </Box>
+            </Box>
+            <Box>
+              <Typography sx={{ fontWeight: 600, mb: 1 }}>Investigation activity</Typography>
+              <Box sx={{ border: `1px solid ${c.line}`, borderRadius: 2, p: 1.5, maxHeight: 360, overflowY: 'auto' }}>
+                {ticket.activity.length === 0 && <Typography sx={{ fontSize: 13.5, color: c.label }}>Nothing recorded.</Typography>}
+                {ticket.activity.map((a, i) => <Typography key={i} sx={{ fontSize: 13.5, mb: 0.5 }}>{new Date(a.ts).toLocaleTimeString()} <b>{a.type}</b> {a.detail}</Typography>)}
+              </Box>
+            </Box>
+          </Box>
+        )}
+      </DialogContent>
+      <DialogActions><Button onClick={onClose} sx={{ color: c.text }}>Close</Button></DialogActions>
+    </Dialog>
+  );
+}
+
+function TraineesPanel() {
+  const [rows, setRows] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [creds, setCreds] = useState(null);
+  const [results, setResults] = useState(null);
+  const [error, setError] = useState('');
+  const load = useCallback(() => api.get('/api/admin/trainees').then((d) => setRows(d.trainees)).catch((e) => setError(e.message)), []);
+  useEffect(() => { load(); }, [load]);
+
+  async function toggle(t, active) {
+    setRows((list) => list.map((x) => (x.id === t.id ? { ...x, status: active ? 'active' : 'revoked', signedIn: active ? x.signedIn : 0 } : x)));
+    try {
+      await api.post(`/api/admin/trainees/${t.id}/access`, { active });
+    } catch (e) {
+      setError(e.message);
+    }
+    load();
+  }
+  async function reset(t) {
+    try {
+      const d = await api.post(`/api/admin/trainees/${t.id}/reset-code`);
+      setCreds([d]);
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  return (
+    <Paper elevation={0} sx={card}>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, gap: 2, flexWrap: 'wrap' }}>
+        <Box>
+          <Typography sx={{ fontWeight: 600, fontSize: 18 }}>Trainee access</Typography>
+          <Typography sx={{ color: c.label, fontSize: 14 }}>Turning access off signs the trainee out straight away.</Typography>
+        </Box>
+        <Button variant="contained" startIcon={<PersonAddAltOutlined />} onClick={() => setAdding(true)} sx={dark}>Grant access</Button>
+      </Box>
+      {error && <Alert severity="error" onClose={() => setError('')} sx={{ mb: 2 }}>{error}</Alert>}
+      {!rows ? <LinearProgress /> : rows.length === 0 ? (
+        <Typography sx={{ color: c.label, py: 4, textAlign: 'center' }}>No trainees yet. Use Grant access to add your first cohort.</Typography>
+      ) : (
+        <TableContainer>
+          <Table size="small">
+            <TableHead>
+              <TableRow><TableCell>Name</TableCell><TableCell>Username</TableCell><TableCell>Cohort</TableCell><TableCell>Last active</TableCell><TableCell align="right">Tickets</TableCell><TableCell align="right">Avg score</TableCell><TableCell>Access</TableCell><TableCell align="right">Actions</TableCell></TableRow>
+            </TableHead>
+            <TableBody>
+              {rows.map((t) => (
+                <TableRow key={t.id} hover>
+                  <TableCell sx={{ fontWeight: 500 }}>{t.displayName}</TableCell>
+                  <TableCell>{t.username}</TableCell>
+                  <TableCell>{t.cohort || '—'}</TableCell>
+                  <TableCell>{t.lastActiveAt ? fmtDmyTime(t.lastActiveAt) : 'Never'}</TableCell>
+                  <TableCell align="right">{t.tickets}</TableCell>
+                  <TableCell align="right">{t.avgScore ?? '—'}</TableCell>
+                  <TableCell>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                      <Switch size="small" color="success" checked={t.status === 'active'} slotProps={{ input: { 'aria-label': `Access for ${t.displayName}` } }} onChange={(e) => toggle(t, e.target.checked)} />
+                      <Chip size="small" label={t.status === 'active' ? (t.signedIn ? 'Signed in' : 'Active') : 'Removed'} sx={{ bgcolor: t.status === 'active' ? c.greenBg : c.redBg, color: t.status === 'active' ? c.green : c.red, fontWeight: 600 }} />
+                    </Box>
+                  </TableCell>
+                  <TableCell align="right">
+                    <Tooltip title="See tickets and scores" arrow><IconButton size="small" aria-label={`Results for ${t.displayName}`} onClick={() => setResults(t)}><AssessmentOutlined fontSize="small" /></IconButton></Tooltip>
+                    <Tooltip title="Issue a new access code" arrow><IconButton size="small" aria-label={`New access code for ${t.displayName}`} onClick={() => reset(t)}><KeyOutlined fontSize="small" /></IconButton></Tooltip>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      )}
+      <AddTraineesDialog open={adding} onClose={() => setAdding(false)} onCreated={(created) => { setAdding(false); setCreds(created); load(); }} />
+      <CredentialsDialog key={creds?.[0]?.username ?? 'none'} creds={creds} onClose={() => setCreds(null)} />
+      <ResultsDialog key={results?.id ?? 'none'} trainee={results} onClose={() => setResults(null)} />
+    </Paper>
+  );
+}
+
+function AdminsPanel({ user }) {
+  const [rows, setRows] = useState([]);
+  const [selfId, setSelfId] = useState(null);
+  const [creds, setCreds] = useState(null);
+  const [form, setForm] = useState({ username: '', displayName: '', password: '' });
+  const [pw, setPw] = useState({ current: '', next: '' });
+  const [msg, setMsg] = useState(null);
+  const load = useCallback(
+    () =>
+      api
+        .get('/api/admin/admins')
+        .then((d) => {
+          setRows(d.admins);
+          setSelfId(d.selfId);
+        })
+        .catch(() => {}),
+    [],
+  );
+  useEffect(() => { load(); }, [load]);
+  return (
+    <Box sx={{ display: 'grid', gap: 2 }}>
+      <Paper elevation={0} sx={card}>
+        <Typography sx={{ fontWeight: 600, fontSize: 18, mb: 1.5 }}>Admins</Typography>
+        {msg && <Alert severity={msg.ok ? 'success' : 'error'} onClose={() => setMsg(null)} sx={{ mb: 2 }}>{msg.text}</Alert>}
+        <TableContainer sx={{ mb: 2.5 }}>
+          <Table size="small">
+            <TableHead><TableRow><TableCell>Name</TableCell><TableCell>Username</TableCell><TableCell>Last active</TableCell><TableCell>Access</TableCell><TableCell align="right">Password</TableCell></TableRow></TableHead>
+            <TableBody>
+              {rows.map((a) => (
+                <TableRow key={a.id}>
+                  <TableCell>{a.displayName}</TableCell>
+                  <TableCell>{a.username}</TableCell>
+                  <TableCell>{a.lastActiveAt ? fmtDmyTime(a.lastActiveAt) : 'Never'}</TableCell>
+                  <TableCell>
+                    <Switch
+                      size="small"
+                      color="success"
+                      checked={a.status === 'active'}
+                      disabled={a.id === selfId}
+                      slotProps={{ input: { 'aria-label': `Access for ${a.displayName}` } }}
+                      onChange={async (e) => {
+                        try {
+                          await api.post(`/api/admin/admins/${a.id}/access`, { active: e.target.checked });
+                        } catch (err) {
+                          setMsg({ ok: false, text: err.message });
+                        }
+                        load();
+                      }}
+                    />
+                  </TableCell>
+                  <TableCell align="right">
+                    <Button
+                      size="small"
+                      disabled={a.id === selfId}
+                      onClick={async () => {
+                        try {
+                          setCreds([await api.post(`/api/admin/admins/${a.id}/reset-password`)]);
+                        } catch (err) {
+                          setMsg({ ok: false, text: err.message });
+                        }
+                      }}
+                    >
+                      New password
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+        <Typography sx={{ fontWeight: 600, fontSize: 15, mb: 1 }}>Add an admin</Typography>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr 1fr auto' }, gap: 1.5 }}>
+          <TextField size="small" label="Username" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+          <TextField size="small" label="Name" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} />
+          <TextField size="small" label="Password (10+ characters)" type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+          <Button
+            variant="contained"
+            sx={dark}
+            onClick={async () => {
+              try {
+                await api.post('/api/admin/admins', form);
+                setForm({ username: '', displayName: '', password: '' });
+                setMsg({ ok: true, text: 'Admin added.' });
+                load();
+              } catch (e) {
+                setMsg({ ok: false, text: e.message });
+              }
+            }}
+          >
+            Add
+          </Button>
+        </Box>
+      </Paper>
+      <Paper elevation={0} sx={card}>
+        <CredentialsDialog key={creds?.[0]?.username ?? 'none'} creds={creds} onClose={() => setCreds(null)} />
+        <Typography sx={{ fontWeight: 600, fontSize: 15, mb: 1 }}>Change your password ({user.username})</Typography>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr auto' }, gap: 1.5 }}>
+          <TextField size="small" label="Current password" type="password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} />
+          <TextField size="small" label="New password (10+ characters)" type="password" autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} />
+          <Button
+            variant="contained"
+            sx={dark}
+            onClick={async () => {
+              try {
+                await api.post('/api/admin/change-password', pw);
+                setPw({ current: '', next: '' });
+                setMsg({ ok: true, text: 'Password changed.' });
+              } catch (e) {
+                setMsg({ ok: false, text: e.message });
+              }
+            }}
+          >
+            Change
+          </Button>
+        </Box>
+      </Paper>
+    </Box>
+  );
+}
+
+function ValuesPanel() {
+  const [rows, setRows] = useState([]);
+  useEffect(() => { api.get('/api/admin/training-values').then((d) => setRows(d.values)).catch(() => {}); }, []);
+  return (
+    <Paper elevation={0} sx={card}>
+      <Typography sx={{ fontWeight: 600, fontSize: 18 }}>Training values</Typography>
+      <Typography sx={{ color: c.label, fontSize: 14, mb: 2 }}>These fictional values appear in the KB, customers and grading. To change them, edit <code>content/training-config.js</code> and restart the server.</Typography>
+      <TableContainer>
+        <Table size="small">
+          <TableHead><TableRow><TableCell>Area</TableCell><TableCell>Item</TableCell><TableCell>Value</TableCell></TableRow></TableHead>
+          <TableBody>{rows.map((r, i) => <TableRow key={i}><TableCell sx={{ color: c.label }}>{r.area}</TableCell><TableCell>{r.label}</TableCell><TableCell sx={{ fontWeight: 500 }}>{r.value}</TableCell></TableRow>)}</TableBody>
+        </Table>
+      </TableContainer>
+    </Paper>
+  );
+}
+
+function UsagePanel() {
+  const [u, setU] = useState(null);
+  useEffect(() => { api.get('/api/admin/usage').then(setU).catch(() => {}); }, []);
+  if (!u) return <LinearProgress />;
+  const pct = Math.min(100, (u.spentToday / u.budget) * 100);
+  return (
+    <Paper elevation={0} sx={card}>
+      <Typography sx={{ fontWeight: 600, fontSize: 18 }}>AI usage</Typography>
+      <Typography sx={{ color: c.label, fontSize: 14, mb: 2 }}>Provider: {u.provider}. Customers: {u.customerModel}. Grading: {u.graderModel}. Estimated from token counts.</Typography>
+      <Typography sx={{ fontSize: 14.5, mb: 0.5 }}>Today: ${u.spentToday.toFixed(4)} of ${u.budget.toFixed(2)} daily cap</Typography>
+      <LinearProgress variant="determinate" value={pct} sx={{ height: 8, borderRadius: 4, mb: 2.5 }} />
+      <TableContainer>
+        <Table size="small">
+          <TableHead><TableRow><TableCell>Day</TableCell><TableCell>Model</TableCell><TableCell>Purpose</TableCell><TableCell align="right">Calls</TableCell><TableCell align="right">Input tokens</TableCell><TableCell align="right">Output tokens</TableCell><TableCell align="right">Cost</TableCell></TableRow></TableHead>
+          <TableBody>
+            {u.rows.map((r, i) => <TableRow key={i}><TableCell>{r.day}</TableCell><TableCell>{r.model}</TableCell><TableCell>{r.purpose}</TableCell><TableCell align="right">{r.calls}</TableCell><TableCell align="right">{r.input_tokens}</TableCell><TableCell align="right">{r.output_tokens}</TableCell><TableCell align="right">${r.cost_usd.toFixed(4)}</TableCell></TableRow>)}
+          </TableBody>
+        </Table>
+      </TableContainer>
+    </Paper>
+  );
+}
+
+export default function Admin({ user, onSignedOut }) {
+  const [tab, setTab] = useState('trainees');
+  const [generatedPassword, setGeneratedPassword] = useState(false);
+  useEffect(() => {
+    api.get('/api/admin/status').then((d) => setGeneratedPassword(d.generatedPasswordInUse)).catch(() => {});
+  }, [tab]);
+  const signOut = async () => {
+    await api.post('/api/auth/logout').catch(() => {});
+    onSignedOut();
+  };
+  return (
+    <Box sx={{ minHeight: '100vh', bgcolor: c.page }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, px: 3, height: 56, bgcolor: '#fff', borderBottom: `1px solid ${c.line}`, flexWrap: 'wrap' }}>
+        <Typography sx={{ fontWeight: 700, fontSize: 22, letterSpacing: -1 }}>tabby</Typography>
+        <Typography sx={{ fontWeight: 600, fontSize: 15 }}>Training admin</Typography>
+        <Box sx={{ flex: 1 }} />
+        <Button href="/" sx={{ color: c.text }}>Open simulator</Button>
+        <Button href="/kb" target="_blank" rel="noopener" sx={{ color: c.text }}>Knowledge Hub</Button>
+        <Typography sx={{ fontSize: 14, color: c.label }}>{user.username}</Typography>
+        <Button onClick={signOut} sx={{ color: c.text }}>Sign out</Button>
+      </Box>
+      <Box sx={{ maxWidth: 1300, mx: 'auto', p: { xs: 1.5, md: 3 } }}>
+        {generatedPassword && (
+          <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => setTab('admins')}>Change it</Button>}>
+            You are using the generated first password. Change it, which also deletes the file that holds it.
+          </Alert>
+        )}
+        <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" scrollButtons="auto" sx={{ mb: 2 }}>
+          <Tab value="trainees" label="Trainees" />
+          <Tab value="values" label="Training values" />
+          <Tab value="usage" label="AI usage" />
+          <Tab value="admins" label="Admins" />
+        </Tabs>
+        {tab === 'trainees' && <TraineesPanel />}
+        {tab === 'values' && <ValuesPanel />}
+        {tab === 'usage' && <UsagePanel />}
+        {tab === 'admins' && <AdminsPanel user={user} />}
+      </Box>
+    </Box>
+  );
+}
