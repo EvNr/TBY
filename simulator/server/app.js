@@ -27,7 +27,8 @@ export function buildApp() {
   const app = express();
   app.disable('x-powered-by');
   // Behind a reverse proxy, req.ip must be the real client, not the proxy. Vercel is one proxy.
-  app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS ?? (process.env.VERCEL ? 1 : 0)));
+  // An empty value counts as unset, so a pasted .env.example does not turn this off on Vercel.
+  app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS || (process.env.VERCEL ? 1 : 0)));
 
   app.use((req, res, next) => {
     res.set({

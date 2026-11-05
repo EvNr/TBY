@@ -6,10 +6,15 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { attachDatabasePool } from '@vercel/functions';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.TBY_DATA_DIR || path.join(here, '..', 'data');
 export const isHosted = () => Boolean(process.env.DATABASE_URL || process.env.POSTGRES_URL);
+// Bump when the schema changes, so a hosted database re-runs the statements on its next cold start.
+// They are all IF NOT EXISTS, so a new column on an existing table also needs an
+// ALTER TABLE ... ADD COLUMN IF NOT EXISTS added to the list for Postgres.
+const SCHEMA_VERSION = 1;
 
 const toDollar = (sql) => {
   let n = 0;
@@ -17,6 +22,9 @@ const toDollar = (sql) => {
 };
 
 async function openSqlite() {
+  // Vercel has no lasting disk and its app folder is read-only, so SQLite cannot work there.
+  // vercel dev also sets VERCEL, but runs on a normal disk.
+  if (process.env.VERCEL && process.env.VERCEL_ENV !== 'development') throw new Error('No database. Add Postgres under Storage in Vercel so DATABASE_URL is set, then redeploy.');
   const { DatabaseSync } = await import('node:sqlite');
   mkdirSync(DATA_DIR, { recursive: true });
   const conn = new DatabaseSync(path.join(DATA_DIR, 'simulator.db'));
@@ -41,21 +49,36 @@ async function openPostgres() {
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL || process.env.POSTGRES_URL, max: 3, idleTimeoutMillis: 10000, connectionTimeoutMillis: 5000, allowExitOnIdle: true });
   // Without a listener, a dropped idle connection would crash the whole instance.
   pool.on('error', (err) => console.error('[db] idle connection error:', err.message));
+  // On Vercel, closes idle connections before the instance is suspended. Does nothing elsewhere.
+  attachDatabasePool(pool);
+  // 0 also when the app tables were dropped by hand, so they get recreated. Uses pg_tables, because
+  // to_regclass remembers a missing table per connection and would miss one made while waiting for the lock.
+  const schemaVersion = async (q) => {
+    const { n } = (await q.query("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = current_schema() AND tablename IN ('schema_version', 'audit_log')")).rows[0];
+    if (n < 2) return 0;
+    return (await q.query('SELECT MAX(v) AS v FROM schema_version')).rows[0].v ?? 0;
+  };
   return {
     kind: 'postgres',
     all: async (sql, params) => (await pool.query(toDollar(sql), params)).rows,
     get: async (sql, params) => (await pool.query(toDollar(sql), params)).rows[0],
     run: async (sql, params) => ({ changes: (await pool.query(toDollar(sql), params)).rowCount ?? 0 }),
-    // Skip all this once the tables exist, because it takes locks on every cold start. The advisory
+    // Skip all this when the schema is current, because it takes locks on every cold start. The advisory
     // lock stops two instances creating the tables at once, which Postgres can reject.
     migrate: async (statements) => {
-      const done = (await pool.query("SELECT to_regclass('audit_log') AS t")).rows[0].t;
-      if (done) return;
+      if ((await schemaVersion(pool)) >= SCHEMA_VERSION) return;
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
         await client.query('SELECT pg_advisory_xact_lock(727401)');
+        // Another instance may have finished while this one waited for the lock.
+        if ((await schemaVersion(client)) >= SCHEMA_VERSION) {
+          await client.query('COMMIT');
+          return;
+        }
         for (const sql of statements) await client.query(sql);
+        await client.query('CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)');
+        await client.query('INSERT INTO schema_version (v) VALUES ($1)', [SCHEMA_VERSION]);
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
@@ -167,8 +190,14 @@ function driver() {
     driverPromise = (async () => {
       const d = process.env.TBY_TEST_DB === 'pglite' ? await openPglite() : isHosted() ? await openPostgres() : await openSqlite();
       const tables = d.kind === 'sqlite' ? TABLES('INTEGER PRIMARY KEY AUTOINCREMENT', 'REAL') : TABLES('BIGSERIAL PRIMARY KEY', 'DOUBLE PRECISION');
-      await d.migrate(tables);
-      if (d.kind === 'sqlite') await upgradeOldSqlite(d);
+      try {
+        await d.migrate(tables);
+        if (d.kind === 'sqlite') await upgradeOldSqlite(d);
+      } catch (err) {
+        // The next request opens a fresh connection, so do not leave this one behind.
+        await d.close().catch(() => {});
+        throw err;
+      }
       return d;
     })();
     // Let the next request retry if the database was briefly unreachable.

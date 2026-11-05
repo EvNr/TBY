@@ -238,8 +238,8 @@ export async function createTicket(user, opts = {}) {
   const conversation = [];
   pushSystem(conversation, 'Ticket created Group general');
   if (!isEmail) {
-    pushSystem(conversation, 'Assigned to Tabby_assistant by helpdesk_service');
-    for (const line of BOT_GREETING[c.lang]) conversation.push({ id: msgId(), role: 'bot', actor: 'Tabby_assistant', text: line, ts: now });
+    pushSystem(conversation, 'Assigned to Tabby Bot by helpdesk_service');
+    for (const line of BOT_GREETING[c.lang]) conversation.push({ id: msgId(), role: 'bot', actor: 'Tabby Bot', text: line, ts: now });
     pushSystem(conversation, 'Ticket unassigned by helpdesk_service');
   }
   pushSystem(conversation, `Assigned to ${user.username} by helpdesk_service`);

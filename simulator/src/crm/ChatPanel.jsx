@@ -18,7 +18,7 @@ import { c } from '../theme.js';
 import { fmtTime, DecorIcon } from './common.jsx';
 import { api, logActivity } from '../api.js';
 
-const BOLD = /(\bGroup\b|\bgeneral\b|Tabby_assistant|helpdesk_service|\bNew\b|\bOpened\b|\bPending\b|\bEscalated\b|\bHold\b|\bResolved\b|\bClosed\b)/;
+const BOLD = /(\bGroup\b|\bgeneral\b|Tabby Bot|helpdesk_service|\bNew\b|\bOpened\b|\bPending\b|\bEscalated\b|\bHold\b|\bResolved\b|\bClosed\b)/;
 
 function SystemLine({ m, agent }) {
   const parts = m.text.split(new RegExp(`${BOLD.source}|(${agent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`)).filter(Boolean);

@@ -4,23 +4,11 @@
 // AI_PROVIDER=mock runs offline with canned text. The automated tests use it, so they never spend.
 
 import Anthropic from '@anthropic-ai/sdk';
-import { readFileSync, existsSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { db } from './db.js';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-
-// Locally, keys may sit in TBY/.env. Only the requested line is read from it.
-function fromParentEnv(name) {
-  const file = path.join(here, '..', '..', '.env');
-  if (!existsSync(file)) return '';
-  const m = readFileSync(file, 'utf8').match(new RegExp(`^\\s*${name}\\s*=\\s*"?([^"\\r\\n]+)"?\\s*$`, 'm'));
-  return m ? m[1].trim() : '';
-}
-const secret = (name) => process.env[name] || fromParentEnv(name);
-const anthropicKey = () => secret('ANTHROPIC_API_KEY');
-const geminiKeys = () => ['GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3'].map(secret).filter(Boolean);
+// Keys come only from the environment. The local entry, server/index.js, fills it from .env files.
+const anthropicKey = () => process.env.ANTHROPIC_API_KEY || '';
+const geminiKeys = () => ['GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3'].map((name) => process.env[name]).filter(Boolean);
 
 const mockMode = () => process.env.AI_PROVIDER === 'mock';
 export const customerProvider = () => (process.env.AI_CUSTOMER_PROVIDER === 'anthropic' ? 'anthropic' : 'gemini');

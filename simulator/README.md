@@ -62,17 +62,28 @@ do not mention out-of-scope products, other countries or internal tools.
 
 ## Deploy to Vercel
 
-1. Import the GitHub repo in Vercel and set **Root Directory** to `simulator`. Vercel reads the build settings from `vercel.json`.
-2. Add a Postgres database under **Storage** (Neon works). It sets `DATABASE_URL` for you. Tables are created on the first request.
-3. Add these environment variables, then redeploy:
+1. Import the GitHub repo in Vercel and set **Root Directory** to `simulator`. Leave the framework preset on **Other**.
+   Vercel reads the build command, output folder and routes from `vercel.json`.
+2. Add a Postgres database under **Storage** (Neon works) and connect it to the project. It sets `DATABASE_URL` for you.
+   Tables are created on the first API request.
+3. Add these environment variables:
 
 | Variable | Value |
 | --- | --- |
 | `ADMIN_USERNAME` | The admin sign-in name |
-| `ADMIN_PASSWORD` | At least 10 characters. Change it after first sign-in |
+| `ADMIN_PASSWORD` | Required, at least 10 characters. Without it no admin is created and nobody can sign in. Change it after first sign-in |
 | `ANTHROPIC_API_KEY` | For grading, and as the customer fallback |
-| `GEMINI_API_KEY` | For customers |
-| `AI_DAILY_BUDGET_USD` | Daily spend cap, for example `10` for a cohort |
+| `GEMINI_API_KEY` | For customers. `GEMINI_API_KEY_2` and `_3` are optional extras |
+| `AI_DAILY_BUDGET_USD` | Daily spend cap. The default of `1` covers only a handful of gradings, and new tickets stop too once it is reached. Use `10` or more for a cohort |
+| `AI_PROVIDER` | Optional. `mock` gives a dry run with canned replies and no spend |
 
-Without `DATABASE_URL`, data would be lost between requests, because Vercel functions have no lasting disk.
+Use fresh keys here. The ones in the repo root `.env` are committed to git and were rejected when last tried.
+
+4. Redeploy, because environment variables only apply to new deployments.
+5. Open the site and sign in as admin. The **AI usage** tab shows the configured models and today's spend against the budget.
+   Add a test trainee, sign in as them in a private window, and open a ticket. A customer reply is what proves the keys work.
+
+Grading runs for up to 300 seconds (`vercel.json`). That needs Fluid compute, which new Vercel projects have on by default.
+
+Without `DATABASE_URL`, every API request fails, because Vercel has no lasting disk. The function log then says `No database. Add Postgres under Storage in Vercel so DATABASE_URL is set, then redeploy.`
 Deploy only the `simulator` folder. The repo root holds secrets, and reference screenshots with real customer data are ignored by git and must not be on a public server.
