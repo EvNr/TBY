@@ -23,7 +23,7 @@ Open http://localhost:5180 and sign in as admin.
 
 ## AI
 
-Customers use Gemini first and Claude Haiku as the fallback. Grading uses Claude Opus 5.5 at low effort.
+Customers use Gemini first and Claude Haiku as the fallback. Grading uses Claude Opus 5.5 at medium effort.
 Keys come from `simulator/.env` or the host's environment. Locally they can also come from `../.env`, where only those lines are read.
 
 | Setting | Default | Meaning |
@@ -32,19 +32,33 @@ Keys come from `simulator/.env` or the host's environment. Locally they can also
 | `AI_MODEL_GEMINI` | `gemini-flash-latest` | Gemini model for customers |
 | `AI_MODEL_CUSTOMER` | `claude-haiku-5-5` | Claude model for customers |
 | `AI_MODEL_GRADER` | `claude-opus-5-5` | Grades finished tickets, with server-side fallback on refusals |
-| `AI_GRADER_EFFORT` | `low` | Grader effort |
+| `AI_GRADER_EFFORT` | `medium` | Grader effort. `low` is cheaper, `high` is more careful |
 | `AI_DAILY_BUDGET_USD` | `1.00` | Hard daily cap. AI calls stop when it is reached. Raise it for a real cohort |
 | `AI_PROVIDER` | empty | `mock` gives canned replies with no API calls |
+| `CUSTOMER_REPLY_DELAY_MS` | empty | Fixed reply delay for demos and tests. Empty means human timing |
 
 The admin **AI usage** tab shows spend against the cap.
+
+### How the customer stays real
+
+- A chat customer replies on their own time: sometimes within seconds, sometimes after a few minutes, never more than 5. Angry customers come back fast, calm ones take longer. The typing indicator shows only while they type, for as long as the message would take to type.
+- The customer sees only what a real customer sees: their profile, saved cards, orders, payment plans and what happened to them. Never internal tags, merchant status or reasons.
+- Every draft is checked before it is shown. A draft with a number that is not in the customer's facts or the agent's messages, a draft that steps out of character, or one in the wrong language is written again once, then replaced with a neutral line.
+
+### How grading stays fair
+
+- The grader first writes down what happened in the ticket: what the customer needed, what the trainee checked, said and did, the final resolution and the outcome. It then goes through the expected handling line by line, and only then gives verdicts.
+- It judges what the trainee wrote and did, never their intent, and judges the ticket by its outcome, so a slip corrected later is coaching, not a failure. What the customer said or did is never held against the trainee.
+- Every quote is checked against the record. A failure must rest on the trainee's own words, notes, actions or a clear gap. A critical failure needs an exact quote. Anything unsupported goes back to the grader once, and is changed to a pass if it is still unsupported.
 
 ## Where things live
 
 - `content/training-config.js`: every fee, day count, limit and SLA. All fictional. **The one file to edit.**
 - `content/articles.js`: the training KB.
-- `content/scenarios.js`: customer scenarios, moods, fictional account data.
+- `content/scenarios/`: customer scenarios, one file per KB article. `content/kit.js` builds their fictional accounts.
+- `content/scenarios.js`: moods, reply timing, and how a customer is picked.
 - `content/quality-framework.js`: the quality form the grader applies.
-- `server/`: API, sign-in, AI calls, grading.
+- `server/`: API, sign-in, AI calls, grading. `server/customer.js` writes and checks customer messages.
 - `src/`: the CRM, KB and admin screens.
 
 The KB, the AI customers and the grader all read the same config, so a changed value stays consistent everywhere.

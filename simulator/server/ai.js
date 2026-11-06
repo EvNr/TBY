@@ -1,5 +1,5 @@
 // ai.js: AI calls with a daily spend cap. Customers use Gemini first and Claude Haiku as the
-// fallback. Grading uses Claude Opus at low effort.
+// fallback. Grading uses Claude Opus at medium effort.
 //
 // AI_PROVIDER=mock runs offline with canned text. The automated tests use it, so they never spend.
 
@@ -15,7 +15,7 @@ export const customerProvider = () => (process.env.AI_CUSTOMER_PROVIDER === 'ant
 export const geminiModel = () => process.env.AI_MODEL_GEMINI || 'gemini-flash-latest';
 export const customerModel = () => process.env.AI_MODEL_CUSTOMER || 'claude-haiku-5-5';
 export const graderModel = () => process.env.AI_MODEL_GRADER || 'claude-opus-5-5';
-const graderEffort = () => process.env.AI_GRADER_EFFORT || 'low';
+const graderEffort = () => process.env.AI_GRADER_EFFORT || 'medium';
 
 const DEFAULT_BUDGET = 1;
 export function dailyBudget() {
@@ -37,7 +37,7 @@ const PRICES = {
 const priceFor = (model) => (model.startsWith('gemini') ? PRICES.gemini : PRICES[model] ?? PRICES['claude-opus-5-5']);
 
 // Expected cost of one call, charged up front and corrected afterwards, so parallel calls see it.
-const ESTIMATE_USD = { customer: 0.002, grader: 0.15 };
+const ESTIMATE_USD = { customer: 0.002, grader: 0.25 };
 
 let client = null;
 function getClient() {

@@ -132,6 +132,12 @@ function ResultsDialog({ trainee, onClose }) {
             </Table>
           </TableContainer>
         )}
+        {ticket?.reviewNotes?.length > 0 && (
+          <Box sx={{ mb: 2, p: 1.5, border: `1px solid ${c.line}`, borderRadius: 2 }}>
+            <Typography sx={{ fontWeight: 600, fontSize: 14, mb: 0.5 }}>Grader checks</Typography>
+            {ticket.reviewNotes.map((n, i) => <Typography key={i} sx={{ fontSize: 13.5, color: c.label }}>{n}</Typography>)}
+          </Box>
+        )}
         {ticket && (
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 2 }}>
             <Box>

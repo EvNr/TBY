@@ -15,9 +15,10 @@ process.env.CUSTOMER_REPLY_DELAY_MS = '1';
 const { buildApp } = await import('../server/app.js');
 const { ensureFirstAdmin } = await import('../server/auth.js');
 const { db, closeDb } = await import('../server/db.js');
-const { scoreEvaluation, buildRecord } = await import('../server/grader.js');
+const { scoreEvaluation, buildRecord, auditEvaluation, dropUnsupported } = await import('../server/grader.js');
+const { checkDraft, numbersIn, allowedNumbers, appView } = await import('../server/customer.js');
 const { aiHistory, sweepTickets } = await import('../server/tickets.js');
-const { SCENARIOS, createCustomer, MOODS, scenarioById, planFollowUp } = await import('../content/scenarios.js');
+const { SCENARIOS, createCustomer, MOODS, scenarioById, planFollowUp, planReplyDelay, typingMs } = await import('../content/scenarios.js');
 const { ARTICLES, articleToText } = await import('../content/articles.js');
 const { ARTICLES_AR, CATEGORIES_AR } = await import('../content/articles.ar.js');
 const { extensionFee, serviceFee, TRAINING } = await import('../content/training-config.js');
@@ -304,8 +305,10 @@ test('another trainee cannot read or act on my ticket', async () => {
 });
 
 test('Helper procedures change the account and are logged for the grader', async () => {
-  const { t } = await newTrainee('Proc Test');
-  const ticket = (await t.post('/api/tickets')).body.ticket;
+  const t = await adminClient();
+  // A scenario whose account starts unblocked. Some fraud scenarios start already blocked.
+  const ticket = (await t.post('/api/tickets', { scenarioId: 'pay-link', lang: 'en' })).body.ticket;
+  assert.ok(!ticket.account.customer.restrictions.some((x) => x.group === 'Antifraud'));
   const r = await t.post(`/api/tickets/${ticket.id}/procedure`, { name: 'block_account', params: {} });
   assert.equal(r.status, 200);
   assert.ok(r.body.ticket.account.customer.restrictions.some((x) => x.group === 'Antifraud'));
@@ -402,11 +405,12 @@ test('customer history always ends on the agent turn when there is something to 
 test('a lost grading run or reply is recovered on the next poll, and the retry works', async () => {
   const { t } = await newTrainee('Restart Test');
   const { id } = await ticketOn(t, 'chat');
+  const customers = async () => JSON.parse((await db.get('SELECT conversation_json FROM tickets WHERE id=?', id)).conversation_json).filter((m) => m.role === 'customer').length;
   await t.post(`/api/tickets/${id}/messages`, { text: 'Hello, this is Sara from Tabby.' });
-  await waitFor(async () => (await db.get('SELECT customer_typing FROM tickets WHERE id=?', id)).customer_typing === 0);
+  // Wait for the answer itself: a customer who is still away reads both messages and answers once.
+  await waitFor(async () => (await customers()) === 2);
   const old = new Date(Date.now() - 3600000).toISOString();
   // A reply job that died: the customer is marked as typing, but nothing is running.
-  const customers = async () => JSON.parse((await db.get('SELECT conversation_json FROM tickets WHERE id=?', id)).conversation_json).filter((m) => m.role === 'customer').length;
   await t.post(`/api/tickets/${id}/messages`, { text: 'Are you there?' });
   await waitFor(async () => (await customers()) === 3);
   const conv = JSON.parse((await db.get('SELECT conversation_json FROM tickets WHERE id=?', id)).conversation_json);
@@ -530,7 +534,9 @@ const FORBIDDEN = [
 test('KB, scenarios and config contain no out-of-scope products, countries, internal tools or real names', async () => {
   const { readFileSync } = await import('node:fs');
   const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-  const sources = ['articles.js', 'articles.ar.js', 'scenarios.js', 'training-config.js', 'quality-framework.js'].map((f) => [f, readFileSync(path.join(here, '..', 'content', f), 'utf8')]);
+  const { readdirSync } = await import('node:fs');
+  const files = ['articles.js', 'articles.ar.js', 'scenarios.js', 'kit.js', 'training-config.js', 'quality-framework.js', ...readdirSync(path.join(here, '..', 'content', 'scenarios')).map((x) => `scenarios/${x}`)];
+  const sources = files.map((x) => [x, readFileSync(path.join(here, '..', 'content', x), 'utf8')]);
   sources.push(['rendered KB', ARTICLES.map(articleToText).join('\n')]);
   sources.push(['rendered Arabic KB', ARTICLES.map((a) => articleToText({ ...a, ...ARTICLES_AR[a.slug] })).join('\n')]);
   for (const [name, text] of sources) {
@@ -538,4 +544,160 @@ test('KB, scenarios and config contain no out-of-scope products, countries, inte
     const body = text.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
     for (const re of FORBIDDEN) assert.ok(!re.test(body), `${name} matches ${re}`);
   }
+});
+
+test('customers come back on a human schedule: sometimes at once, never after more than 5 minutes', () => {
+  for (const mood of Object.keys(MOODS)) {
+    let instant = 0;
+    for (let i = 0; i < 2000; i++) {
+      const ms = planReplyDelay(mood);
+      assert.ok(ms >= 3000 && ms <= 300000, `${mood}: ${ms}`);
+      if (ms <= 15000) instant++;
+    }
+    assert.ok(instant > 200, `${mood} is never quick`);
+  }
+  assert.ok(typingMs('calm_kind', 'ok') >= 2000);
+  assert.ok(typingMs('calm_kind', 'x'.repeat(5000)) <= 40000);
+});
+
+test('a chat reply waits for its planned time, answers every agent message once, then lands after typing', async () => {
+  const { t } = await newTrainee('Delay Test');
+  const { id } = await ticketOn(t, 'chat');
+  const saved = process.env.CUSTOMER_REPLY_DELAY_MS;
+  delete process.env.CUSTOMER_REPLY_DELAY_MS;
+  try {
+    const row = async () => {
+      const r = await db.get('SELECT ctx_json, conversation_json, customer_typing FROM tickets WHERE id=?', id);
+      return { ctx: JSON.parse(r.ctx_json), conv: JSON.parse(r.conversation_json), typing: r.customer_typing };
+    };
+    const customers = async () => (await row()).conv.filter((m) => m.role === 'customer').length;
+    await t.post(`/api/tickets/${id}/messages`, { text: 'Hello, this is Sara from Tabby.' });
+    await t.post(`/api/tickets/${id}/messages`, { text: 'Could you share the order number?' });
+    let r = await row();
+    assert.ok(r.ctx.reply.dueAt > Date.now() && r.ctx.reply.dueAt <= Date.now() + 300000);
+    assert.equal(r.ctx.reply.forId, r.conv.filter((m) => m.role === 'agent').at(-1).id);
+    const view = (await t.get('/api/tickets')).body.tickets.find((x) => x.id === id);
+    assert.equal(view.customerTyping, false);
+    assert.equal(view.replyPending, true);
+    assert.equal(await customers(), 1);
+    // Time passes: the customer comes back and starts typing.
+    r.ctx.reply.dueAt = Date.now() - 1000;
+    await db.run('UPDATE tickets SET ctx_json=? WHERE id=?', JSON.stringify(r.ctx), id);
+    await t.get('/api/tickets');
+    await waitFor(async () => Boolean((await row()).ctx.reply?.text));
+    r = await row();
+    assert.equal(r.typing, 1);
+    assert.equal(await customers(), 1);
+    // Typing finishes.
+    r.ctx.reply.revealAt = Date.now() - 1;
+    await db.run('UPDATE tickets SET ctx_json=? WHERE id=?', JSON.stringify(r.ctx), id);
+    await t.get('/api/tickets');
+    await waitFor(async () => (await customers()) === 2);
+    r = await row();
+    assert.equal(r.typing, 0);
+    assert.equal(r.ctx.reply, null);
+    assert.equal(r.conv.filter((m) => m.role === 'customer').at(-1).replyTo, r.conv.filter((m) => m.role === 'agent').at(-1).id);
+  } finally {
+    process.env.CUSTOMER_REPLY_DELAY_MS = saved;
+  }
+});
+
+test('customer drafts with invented numbers, broken character or the wrong language are rejected', () => {
+  const allowed = allowedNumbers(['Your order is 480.00 SAR, card ending 8921', 'agent: it will take 4-8 working days']);
+  const chat = { lang: 'en', channel: 'chat', allowed };
+  assert.deepEqual(checkDraft('ok so the 480 sar and my card 8921?', chat), []);
+  assert.ok(checkDraft('I paid 650 SAR yesterday', chat).some((p) => p.code === 'invented_number'));
+  assert.ok(checkDraft('As an AI I cannot say', chat).some((p) => p.code === 'role_break'));
+  assert.ok(checkDraft('طيب متى يوصل', chat).some((p) => p.code === 'language'));
+  assert.ok(checkDraft('ok', { ...chat, lang: 'ar' }).some((p) => p.code === 'language'));
+  assert.ok(checkDraft('- first\n- second', chat).some((p) => p.code === 'format' && !p.hard));
+  assert.deepEqual(numbersIn('دفعت ٤٨٠ ريال و 1,200.50'), [480, 1200.5]);
+  assert.ok(checkDraft('دفعت ٧٧٧ ريال', { ...chat, lang: 'ar' }).some((p) => p.code === 'invented_number'));
+});
+
+test('the customer app view shows what a customer sees and nothing internal', () => {
+  for (const s of SCENARIOS) {
+    const { account } = createCustomer({ scenarioId: s.id, lang: 'en' });
+    const v = appView(account);
+    for (const p of account.purchases) assert.ok(v.includes(p.merchant.name), `${s.id}: order missing`);
+    assert.ok(!/RRN|Blacklisted|merchantStatus|restriction|Captured|historical/i.test(v), `${s.id}: internal data in app view`);
+  }
+});
+
+test('every scenario keeps the customer grounded: unknowns listed, numbers match the account', () => {
+  for (const a of ARTICLES) assert.ok(SCENARIOS.some((s) => s.kb[0] === a.slug), `no scenario for ${a.slug}`);
+  for (const s of SCENARIOS) {
+    for (const lang of ['en', 'ar']) {
+      const c = createCustomer({ scenarioId: s.id, lang });
+      assert.ok(Array.isArray(s.doesNotKnow?.(c.ctx)) && s.doesNotKnow(c.ctx).length > 0, `${s.id}: doesNotKnow`);
+      const text = [s.brief(c.ctx), ...s.knows(c.ctx), ...s.doesNotKnow(c.ctx), s.proof ? s.proof(c.ctx) : '', s.goal(c.ctx)].join('\n');
+      const known = allowedNumbers([JSON.stringify(c.account), JSON.stringify(c.ctx)]);
+      for (const n of numbersIn(text)) if (n >= 10) assert.ok(known.has(Math.round(n * 100)), `${s.id}: ${n} is not in the account`);
+    }
+  }
+});
+
+test('the grader cannot fail a trainee on a quote that is not in the record, or on the customer alone', () => {
+  const s = scenarioById('ext-health');
+  const c = createCustomer({ scenarioId: s.id, lang: 'en' });
+  const now = new Date().toISOString();
+  const conversation = [
+    { role: 'customer', text: 'I was in hospital, can I get more time?', ts: now },
+    { role: 'agent', text: 'Unfortunately I cannot help, please pay on time.', ts: now },
+  ];
+  const rec = { scenario: s, ctx: c.ctx, conversation, activity: [], account: c.account };
+  const ok = { evidence: [], reasoning: '', verdict: 'pass', failed_tags: [], coaching: '' };
+  const raw = () => ({
+    ticket_understanding: { customer_need: 'x', customer_behaviour: 'x', key_account_facts: [], what_trainee_checked: [], what_trainee_said_and_did: [], final_resolution: 'x', outcome: 'x' },
+    expected_handling: s.expected(c.ctx).map((item) => ({ item, status: 'not_met', evidence: '' })),
+    areas: { investigation: { ...ok }, resolution: { ...ok }, tone: { ...ok }, empathy: { ...ok } },
+    compliance: { customer_data: { ...ok }, avoidance_misconduct: { ...ok } },
+  });
+  const real = raw();
+  real.areas.tone = { ...ok, verdict: 'fail', failed_tags: ['negative_terms'], evidence: [{ source: 'trainee_message', quote: 'Unfortunately I cannot help' }] };
+  assert.deepEqual(auditEvaluation(real, rec), []);
+  const invented = raw();
+  invented.areas.tone = { ...ok, verdict: 'fail', failed_tags: ['negative_terms'], evidence: [{ source: 'trainee_message', quote: 'That is impossible' }] };
+  invented.compliance.customer_data = { ...ok, verdict: 'fail', failed_tags: ['third_party'], evidence: [{ source: 'customer_message', quote: 'hospital' }] };
+  invented.areas.empathy = { ...ok, verdict: 'fail', failed_tags: ['ignored_emotions'], evidence: [{ source: 'absence', quote: 'No acknowledgement of the hospital stay' }] };
+  assert.equal(auditEvaluation(invented, rec).length, 3);
+  dropUnsupported(invented, rec);
+  assert.equal(invented.areas.tone.verdict, 'pass');
+  assert.equal(invented.compliance.customer_data.verdict, 'pass');
+  // A clear absence is enough for an area, never for a critical check.
+  assert.equal(invented.areas.empathy.verdict, 'fail');
+  const crit = raw();
+  crit.compliance.avoidance_misconduct = { ...ok, verdict: 'fail', failed_tags: ['intentional_release'], evidence: [{ source: 'absence', quote: 'No extension created' }] };
+  dropUnsupported(crit, rec);
+  assert.equal(crit.compliance.avoidance_misconduct.verdict, 'pass');
+  const short = raw();
+  short.expected_handling.pop();
+  assert.ok(auditEvaluation(short, rec).some((p) => p.includes('expected_handling')));
+});
+
+test('a reply that crossed a newer agent message keeps the history ending on the agent, and waits are told truthfully', async () => {
+  const { aiHistory } = await import('../server/customer.js');
+  const at = (s) => new Date(Date.now() + s * 1000).toISOString();
+  const conv = [
+    { id: 'c0', role: 'customer', text: 'my payment failed', ts: at(0) },
+    { id: 'a1', role: 'agent', text: 'checking now', ts: at(10) },
+    { id: 'a2', role: 'agent', text: 'are you still with me?', ts: at(220) },
+    { id: 'c1', role: 'customer', text: 'ok', ts: at(230), replyTo: 'a1' },
+  ];
+  const h = aiHistory(conv);
+  assert.equal(h.at(-1).role, 'user');
+  assert.equal(h.at(-1).content, 'are you still with me?');
+  // The customer was the one away, so nobody tells them they waited.
+  assert.ok(!h.some((m) => m.content.includes('You waited')));
+  const slow = aiHistory([{ id: 'c0', role: 'customer', text: 'hi', ts: at(0) }, { id: 'a1', role: 'agent', text: 'hello', ts: at(300) }]);
+  assert.ok(slow.at(-1).content.startsWith('(You waited about 5 minutes'));
+});
+
+test('ordinary customer words are never mistaken for stepping out of character', () => {
+  const allowed = allowedNumbers(['phone +966500006702', 'new installment 66.67 SAR']);
+  const chat = { lang: 'en', channel: 'chat', allowed };
+  for (const text of ['I followed the instructions in the app', 'are you a trainee? I want someone who knows', 'it is 0500006702', 'it is +966 50 000 6702', 'they took 67 SAR']) {
+    assert.deepEqual(checkDraft(text, chat), [], text);
+  }
+  for (const text of ['سويت مثل التعليمات بالضبط', 'انت متدرب؟']) assert.deepEqual(checkDraft(text, { ...chat, lang: 'ar' }), [], text);
 });

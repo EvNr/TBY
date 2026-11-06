@@ -312,6 +312,8 @@ export default function Crm({ user, onSignedOut }) {
   const seen = useRef({});
   // Bumped by every change made from this page, so a poll that started earlier cannot overwrite it.
   const mutation = useRef(0);
+  // Set by the poll loop. Asks for a check soon, for example right after the agent sends a message.
+  const pollSoon = useRef(() => {});
 
   const refresh = useCallback(async () => {
     const seq = mutation.current;
@@ -334,7 +336,14 @@ export default function Crm({ user, onSignedOut }) {
       const data = await refresh().catch(() => null);
       if (stopped) return;
       const waiting = data?.tickets?.some((t) => t.customerTyping || t.status === 'grading');
-      timer = setTimeout(tick, document.hidden ? 30000 : waiting ? 3000 : 10000);
+      // A customer who is away can come back any moment, so check a little more often.
+      const away = data?.tickets?.some((t) => t.replyPending);
+      timer = setTimeout(tick, document.hidden ? 30000 : waiting ? 3000 : away ? 5000 : 10000);
+    };
+    pollSoon.current = () => {
+      if (stopped) return;
+      clearTimeout(timer);
+      timer = setTimeout(tick, 1500);
     };
     tick();
     return () => {
@@ -351,6 +360,7 @@ export default function Crm({ user, onSignedOut }) {
   const onTicket = useCallback((t) => {
     mutation.current += 1;
     setTickets((list) => list?.map((x) => (x.id === t.id ? t : x)) ?? list);
+    if (t.replyPending || t.customerTyping) pollSoon.current();
   }, []);
 
   async function newTicket() {

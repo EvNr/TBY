@@ -1,0 +1,188 @@
+// kit.js: fictional merchants, personas and the account builder every scenario uses.
+//
+// Every person, merchant, phone, email, ID and amount here is made up.
+
+import { randomBytes, randomInt } from 'node:crypto';
+import { TRAINING as T, serviceFee } from './training-config.js';
+
+export const DAY = 86400000;
+export const pick = (arr) => arr[randomInt(arr.length)];
+export const money = (n) => Number(n).toFixed(2);
+export const hex = (n) => randomBytes(Math.ceil(n / 2)).toString('hex').slice(0, n);
+
+export const MERCHANTS = {
+  najma: { name: 'Najma Fashion', initial: 'N', disputable: true, blacklisted: false },
+  sawt: { name: 'Sawt Electronics', initial: 'S', disputable: true, blacklisted: false },
+  ward: { name: 'Dar Ward Perfumes', initial: 'D', disputable: true, blacklisted: false },
+  qamar: { name: 'Qamar Optics', initial: 'Q', disputable: true, blacklisted: false },
+  rimal: { name: 'Rimal Sports', initial: 'R', disputable: true, blacklisted: false },
+  tala: { name: 'Tala Kids', initial: 'T', disputable: true, blacklisted: false },
+  bustan: { name: 'Bustan Gifts', initial: 'B', disputable: true, blacklisted: false },
+  lamsa: { name: 'Lamsa Home', initial: 'L', disputable: true, blacklisted: true },
+};
+
+export const PERSONAS = [
+  { first: 'Layan', middle: 'Khalid', last: 'Alharbi', g: 'Female' },
+  { first: 'Turki', middle: 'Saad', last: 'Alotaibi', g: 'Male' },
+  { first: 'Reem', middle: 'Fahad', last: 'Alqahtani', g: 'Female' },
+  { first: 'Majed', middle: 'Nasser', last: 'Alghamdi', g: 'Male' },
+  { first: 'Hessa', middle: 'Omar', last: 'Alshehri', g: 'Female' },
+  { first: 'Bandar', middle: 'Ali', last: 'Aldosari', g: 'Male' },
+  { first: 'Jawaher', middle: 'Saleh', last: 'Alzahrani', g: 'Female' },
+  { first: 'Rakan', middle: 'Abdullah', last: 'Almutairi', g: 'Male' },
+  { first: 'Shahad', middle: 'Yousef', last: 'Alanazi', g: 'Female' },
+  { first: 'Waleed', middle: 'Hamad', last: 'Alsubaie', g: 'Male' },
+];
+
+export function makeKit(lang, gender) {
+  const now = Date.now();
+  const iso = (daysAgo, hour = 13, min = 20) => {
+    const d = new Date(now - daysAgo * DAY);
+    if (daysAgo !== 0) d.setHours(hour, min, 0, 0);
+    return d.toISOString();
+  };
+  const seq = { e: 0 };
+
+  const ev = (daysAgo, tag, category, text, opts = {}) => ({
+    id: `ev${++seq.e}`,
+    ts: opts.hoursAgo !== undefined ? new Date(now - opts.hoursAgo * 3600000).toISOString() : iso(daysAgo, opts.hour, opts.min),
+    tag,
+    category,
+    text,
+    amount: opts.amount ?? null,
+    status: opts.status ?? null,
+    failed: Boolean(opts.failed),
+    purchaseId: opts.purchaseId ?? null,
+    details: opts.details ?? [],
+  });
+
+  // Build a Pay in 4 purchase with a monthly schedule and matching payment events.
+  function pay4({ merchant, total, startDaysAgo, paid = 1, overdueN = null, status, merchantStatus = 'Captured', historicalOverdue = 0, card = '8921', shipping = 0, allowEarly = false }) {
+    const id = `${hex(8)}-${hex(4)}-${hex(12)}`;
+    const each = Math.round((total / T.product.payments) * 100) / 100;
+    const fee = serviceFee(total);
+    const installments = [];
+    const events = [];
+    for (let n = 1; n <= T.product.payments; n++) {
+      const dueDaysAgo = startDaysAgo - (n - 1) * 30;
+      let st = 'UPCOMING';
+      if (n <= paid) st = 'PAID';
+      else if (overdueN === n) st = 'OVERDUE';
+      installments.push({ n, due: iso(dueDaysAgo), amount: each, status: st, extended: false });
+      if (n <= paid) {
+        // A scheduled payment cannot have happened after today, unless the scenario says it was early.
+        if (dueDaysAgo < 0 && !allowEarly) throw new Error(`${merchant.name}: installment ${n} is paid but due in the future`);
+        events.push(
+          ev(Math.max(dueDaysAgo, 1), n === 1 ? 'DOWNPAYMENT' : 'REPAYMENT', 'transactions', `${merchant.name} payment ${n} of ${T.product.payments}`, {
+            amount: each,
+            status: 'PAID',
+            purchaseId: id,
+            details: [
+              ['Initiator', n === 1 ? 'Customer' : 'System'],
+              ['Card', `•••• ${card}`],
+              ['RRN', `${randomInt(100000000000, 999999999999)}`],
+              ...(n === 1 ? [['Service fee with VAT, charged with this payment', `${fee.total.toFixed(2)} SAR`]] : []),
+            ],
+          }),
+        );
+      }
+    }
+    const due = installments.filter((i) => i.status === 'OVERDUE').reduce((s, i) => s + i.amount, 0);
+    const purchase = {
+      id,
+      shortId: id.slice(-10),
+      orderNumber: `${randomInt(100000000, 999999999)}`,
+      merchant,
+      planName: T.product.planName,
+      status: status ?? (paid >= T.product.payments ? 'PAID' : overdueN ? 'OVERDUE' : 'ACTIVE'),
+      merchantStatus,
+      date: iso(startDaysAgo),
+      amountDue: due,
+      currentOverdue: overdueN ? Math.max(0, startDaysAgo - (overdueN - 1) * 30) : 0,
+      historicalOverdue,
+      installments,
+      receipt: {
+        orderTotal: total,
+        collectionCharges: 0,
+        processingFee: fee.total,
+        shippingFee: shipping,
+        refundedCard: 0,
+        refundedWallet: 0,
+        deductedFromPurchase: 0,
+        totalAmount: total,
+      },
+      tags: [],
+      dispute: null,
+    };
+    return { purchase, events };
+  }
+
+  function account(persona, { patch = {}, purchases = [], events = [], previous = [], newCustomer = false } = {}) {
+    const name = `${persona.first} ${persona.middle} ${persona.last}`.toUpperCase();
+    const email = `${persona.first}.${persona.last}.sim@example.com`.toLowerCase();
+    const tail = `${randomInt(1000, 9999)}`;
+    // Notifications follow the account, so a new customer gets no reminder and no purchase code.
+    const notif = [ev(0, 'NOTIFICATIONS', 'notifications', 'push Notification chat customer new message', { hoursAgo: 0.1, status: 'DELIVERED' })];
+    if (purchases.some((p) => p.installments.some((i) => i.status === 'UPCOMING' || i.status === 'OVERDUE'))) {
+      notif.push(ev(3, 'NOTIFICATIONS', 'notifications', 'push Notification payment reminder', { status: 'DELIVERED' }));
+    }
+    for (const p of purchases) {
+      const age = Math.round((now - Date.parse(p.date)) / DAY);
+      if (age <= 30) notif.push(ev(age, 'NOTIFICATIONS', 'notifications', 'sms Notification otp customer purchase', { status: 'DELIVERED', hour: 13, min: 15 }));
+    }
+    for (const e of events) {
+      if (e.tag === 'REJECTION') notif.push(ev(0, 'NOTIFICATIONS', 'notifications', 'sms Notification otp customer purchase', { status: 'DELIVERED', hoursAgo: (now - Date.parse(e.ts)) / 3600000 + 0.05 }));
+    }
+    const created = newCustomer ? 0 : 432;
+    const identity = [
+      ev(Math.max(created - 2, 0), 'CONSENT HISTORY', 'personal', 'Updated decision: "Privacy policy" is "accepted"', newCustomer ? { hoursAgo: 0.3 } : {}),
+      ev(created, 'IDENTITY DATA CHANGED', 'personal', 'Identity created', newCustomer ? { hoursAgo: 0.5 } : {}),
+    ];
+    const base = {
+      id: `${hex(8)}-${hex(4)}-${hex(12)}`,
+      name,
+      email,
+      phone: `+96650000${tail}`,
+      country: 'Saudi Arabia',
+      nationality: 'SAU',
+      language: lang === 'ar' ? 'Arabic' : 'English',
+      languageCode: lang === 'ar' ? 'ara' : 'eng',
+      password: 'Enabled',
+      emailVerifiedAt: iso(430),
+      nationalId: {
+        masked: `1XXXXXX${randomInt(100, 999)}`,
+        expires: iso(-700),
+        gender: persona.g,
+        dob: iso(10500),
+        tahaquq: 'SUCCESS',
+      },
+      registeredAt: iso(432),
+      restrictions: [],
+      collections: { currentOverdue: 0, historicalOverdue: 0, lastCall: '—', overdueAmount: 0, collectionCharge: 0, legalFee: 0, principal: 0, totalOwed: 0 },
+      paymentMethods: [
+        { brand: 'mada', last4: '8921', expires: '10/29', isDefault: true },
+        { brand: 'Visa', last4: '4412', expires: '03/28', isDefault: false },
+      ],
+      wallet: { balance: 0, pending: 0 },
+    };
+    const customer = {
+      ...base,
+      ...patch,
+      collections: { ...base.collections, ...(patch.collections ?? {}) },
+      nationalId: { ...base.nationalId, ...(patch.nationalId ?? {}) },
+    };
+    return {
+      customer,
+      purchases,
+      events: [...events, ...notif, ...identity].sort((a, b) => b.ts.localeCompare(a.ts)),
+      previousTickets: previous,
+    };
+  }
+
+  return { iso, ev, pay4, account, lang, gender };
+}
+
+export function prevTicket(k, daysAgo, status, en, ar, arF) {
+  const messages = k.lang === 'ar' ? (k.gender === 'Female' && arF ? arF : ar) : en;
+  return { title: 'Open session chat ticket', group: 'General', daysAgo, status, messages };
+}
