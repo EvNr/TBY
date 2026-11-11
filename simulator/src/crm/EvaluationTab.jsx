@@ -11,8 +11,6 @@ import { c } from '../theme.js';
 import { StatusChip } from './common.jsx';
 import { api } from '../api.js';
 
-const HANDLING = { met: 'Met', partly_met: 'Partly', not_met: 'Missed', not_applicable: 'N/A' };
-
 function Verdict({ passed, label }) {
   return (
     <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, color: passed ? c.green : c.red, fontWeight: 600, fontSize: 13.5 }}>
@@ -38,7 +36,6 @@ function AreaCard({ a, right }) {
         </Box>
       )}
       {a.coaching && <Typography sx={{ fontSize: 14, mt: 0.5 }}>{a.coaching}</Typography>}
-      {a.reasoning && !a.passed && <Typography sx={{ fontSize: 13, color: c.label, mt: 0.5 }}>{a.reasoning}</Typography>}
       {a.evidence?.map((e, i) => (
         <Typography key={i} dir="auto" sx={{ fontSize: 13.5, color: c.label, borderLeft: `3px solid ${c.line}`, pl: 1, mt: 0.75 }}>{e}</Typography>
       ))}
@@ -124,34 +121,6 @@ export default function EvaluationTab({ ticket, onTicket }) {
       </Box>
       {e.critical && <Alert severity="error" sx={{ mb: 2 }}>A compliance check failed, so the final score is 0.</Alert>}
       <Typography sx={{ fontSize: 14.5, mb: 2.5 }}>{e.summary}</Typography>
-
-      {e.understanding && (
-        <>
-          <Typography sx={{ fontWeight: 600, fontSize: 13, color: c.label, mb: 1 }}>WHAT HAPPENED</Typography>
-          <Box sx={{ border: `1px solid ${c.line}`, borderRadius: 3, p: 1.75, mb: 2.5, display: 'grid', gap: 0.75 }}>
-            <Typography sx={{ fontSize: 14 }}><b>Customer needed:</b> {e.understanding.customer_need}</Typography>
-            <Typography sx={{ fontSize: 14 }}><b>Your resolution:</b> {e.understanding.final_resolution}</Typography>
-            <Typography sx={{ fontSize: 14 }}><b>Outcome:</b> {e.understanding.outcome}</Typography>
-          </Box>
-        </>
-      )}
-
-      {e.expectedHandling?.length > 0 && (
-        <>
-          <Typography sx={{ fontWeight: 600, fontSize: 13, color: c.label, mb: 1 }}>EXPECTED HANDLING</Typography>
-          <Box sx={{ border: `1px solid ${c.line}`, borderRadius: 3, p: 1.75, mb: 2.5, display: 'grid', gap: 1 }}>
-            {e.expectedHandling.map((h, i) => (
-              <Box key={i} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
-                <StatusChip label={HANDLING[h.status] ?? h.status} tone={h.status === 'met' ? 'green' : h.status === 'not_met' ? 'red' : h.status === 'partly_met' ? 'orange' : 'gray'} />
-                <Box>
-                  <Typography sx={{ fontSize: 14 }}>{h.item}</Typography>
-                  {h.evidence && <Typography dir="auto" sx={{ fontSize: 13, color: c.label }}>{h.evidence}</Typography>}
-                </Box>
-              </Box>
-            ))}
-          </Box>
-        </>
-      )}
 
       <Typography sx={{ fontWeight: 600, fontSize: 13, color: c.label, mb: 1 }}>ISSUE HANDLING</Typography>
       <Box sx={{ display: 'grid', gap: 1.25, mb: 2.5 }}>
