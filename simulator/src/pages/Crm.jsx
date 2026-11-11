@@ -1,5 +1,6 @@
 // Crm: the agent workspace. Each top tab is one independent customer.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
 import IconButton from '@mui/material/IconButton';
@@ -34,22 +35,32 @@ import { DetailsTab, PIPELINE, ProductsTab, TicketTab } from '../crm/TicketDetai
 import { OrderTab, PersonalTab } from '../crm/PersonalAndOrderTabs.jsx';
 import EvaluationTab from '../crm/EvaluationTab.jsx';
 import Helper from '../crm/Helper.jsx';
+import { CRM_TOUR, TourHost } from '../tour.jsx';
 
 const FINISH = new Set(['RE', 'CL', 'ES']);
 
+// The first customer message the agent has not answered yet. Later customer messages do not restart
+// the wait. Any agent message, automated ones included, answers it.
+function waitingSince(ticket) {
+  if (ticket.status !== 'open') return null;
+  const chat = ticket.conversation.filter((m) => m.role === 'customer' || m.role === 'agent');
+  let i = chat.length;
+  while (i > 0 && chat[i - 1].role === 'customer') i -= 1;
+  return chat[i] ? Date.parse(chat[i].ts) : null;
+}
+
+// Shows only while the customer is waiting for a reply, counting from their first unanswered message.
 function TicketTimer({ ticket, offset }) {
   const now = useNow() + offset;
-  const end = ticket.finishedAt ? Date.parse(ticket.finishedAt) : now;
-  const handled = end - Date.parse(ticket.openedAt);
-  const chat = ticket.conversation.filter((m) => m.role === 'customer' || m.role === 'agent');
-  const last = chat[chat.length - 1];
-  const waiting = ticket.status === 'open' && last?.role === 'customer' ? now - Date.parse(last.ts) : 0;
+  const since = waitingSince(ticket);
+  if (since === null) return null;
+  const waiting = Math.max(0, now - since);
   const tone = waiting > 240000 ? [c.redBg, c.red] : waiting > 120000 ? [c.orangeBg, c.orange] : [c.soft, c.text];
   return (
-    <Tooltip title={waiting > 0 ? `Customer waiting ${fmtClock(waiting)}` : 'Time on this ticket'} arrow>
-      <Box data-testid="ticket-timer" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4, bgcolor: tone[0], color: tone[1], borderRadius: 1.5, px: 0.75, height: 26, fontSize: 13, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
+    <Tooltip title="Customer waiting for your reply" arrow>
+      <Box data-testid="ticket-timer" data-tour="timer" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4, bgcolor: tone[0], color: tone[1], borderRadius: 1.5, px: 0.75, height: 26, fontSize: 13, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
         <ScheduleOutlined sx={{ fontSize: 15 }} />
-        {fmtClock(handled)}
+        {fmtClock(waiting)}
       </Box>
     </Tooltip>
   );
@@ -64,6 +75,7 @@ function TopTab({ ticket, active, unread, offset, onSelect, onStageMenu, onDismi
   return (
     <Box
       ref={el}
+      data-tour={active ? 'ticket-tab' : undefined}
       onClick={onSelect}
       sx={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 0.75, px: 1.5, height: 44, borderRight: `1px solid ${c.line}`, cursor: 'pointer', bgcolor: active ? '#fff' : 'transparent', opacity: active ? 1 : 0.75, flex: 'none' }}
     >
@@ -72,7 +84,7 @@ function TopTab({ ticket, active, unread, offset, onSelect, onStageMenu, onDismi
       <Box sx={{ bgcolor: c.genChip, color: '#fff', fontWeight: 600, fontSize: 12.5, borderRadius: 1.25, px: 0.75, height: 26, lineHeight: '26px' }}>Gen..</Box>
       <Box sx={{ bgcolor: c.soft, borderRadius: 1.25, px: 0.9, height: 26, lineHeight: '26px', fontSize: 13 }}>{ticket.stageLabel}</Box>
       {ticket.status === 'open' && (
-        <IconButton size="small" aria-label="Change ticket status" onClick={(e) => { e.stopPropagation(); onStageMenu(e.currentTarget); }} sx={{ p: 0.25 }}>
+        <IconButton size="small" aria-label="Change ticket status" data-tour={active ? 'stage' : undefined} onClick={(e) => { e.stopPropagation(); onStageMenu(e.currentTarget); }} sx={{ p: 0.25 }}>
           <ExpandMore sx={{ fontSize: 19 }} />
         </IconButton>
       )}
@@ -136,19 +148,21 @@ function RightPane({ ticket, user, onTicket, onPickStage, onError, helperFormReq
     const p = ticket.account.purchases.find((x) => x.id === id);
     if (p) openOrder(p);
   };
-  const showEval = ticket.status !== 'open';
+  // Only admins see evaluations. A trainee's ticket leaves the screen when it is finished.
+  const showEval = user.role === 'admin' && ticket.status !== 'open';
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, height: '100%' }}>
+    <Box data-tour="right-pane" sx={{ display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, height: '100%' }}>
       <Tabs
         value={tab}
         onChange={change}
         variant="scrollable"
         scrollButtons="auto"
         aria-label="Ticket and customer sections"
+        data-tour="pane-tabs"
         sx={{ minHeight: 44, flex: 'none', bgcolor: c.strip, borderRadius: '14px 14px 0 0', '& .MuiTabs-indicator': { display: 'none' }, '& .MuiTabs-scrollButtons': { width: 28 } }}
       >
-        <Tab value="ticket" label="Ticket" sx={paneTabSx} />
+        <Tab value="ticket" label="Ticket" data-tour="tab-ticket" sx={paneTabSx} />
         <Tab
           value="customer"
           disableRipple
@@ -161,9 +175,9 @@ function RightPane({ ticket, user, onTicket, onPickStage, onError, helperFormReq
           }
         />
         <Tab value="details" label="Details" sx={paneTabSx} />
-        <Tab value="products" label="Products" sx={paneTabSx} />
-        <Tab value="events" label="Events" sx={paneTabSx} />
-        <Tab value="personal" label="Personal information" sx={paneTabSx} />
+        <Tab value="products" label="Products" data-tour="tab-products" sx={paneTabSx} />
+        <Tab value="events" label="Events" data-tour="tab-events" sx={paneTabSx} />
+        <Tab value="personal" label="Personal information" data-tour="tab-personal" sx={paneTabSx} />
         {orderTabs.map((p) => (
           <Tab
             key={p.id}
@@ -299,7 +313,11 @@ function MyResults({ open, onClose }) {
 
 export default function Crm({ user, onSignedOut }) {
   const [tickets, setTickets] = useState(null);
-  const [activeId, setActiveId] = useState(null);
+  // The ticket in front is the one in the URL, /ticket/<its unique id>, like the real CRM.
+  const { ref } = useParams();
+  const navigate = useNavigate();
+  const openTicket = useCallback((t, replace = false) => navigate(t ? `/ticket/${t.ref}` : '/', { replace }), [navigate]);
+  const activeId = tickets?.find((t) => t.ref === ref)?.id ?? null;
   const [maxTabs, setMaxTabs] = useState(4);
   const [offset, setOffset] = useState(0);
   const [creating, setCreating] = useState(false);
@@ -309,9 +327,22 @@ export default function Crm({ user, onSignedOut }) {
   const [confirm, setConfirm] = useState(null);
   const [reasons, setReasons] = useState([]);
   const [resultsOpen, setResultsOpen] = useState(false);
+  const [autoAssigned, setAutoAssigned] = useState(user.role !== 'admin');
+  const [incoming, setIncoming] = useState(false);
+  const [notice, setNotice] = useState(null);
+  const [info, setInfo] = useState('');
+  // While the CRM tour runs before any ticket has arrived, a practice ticket fills the screen.
+  const [tourRunning, setTourRunning] = useState(false);
+  const [practice, setPractice] = useState(null);
+  const isAdmin = user.role === 'admin';
   const seen = useRef({});
+  const finishedRefs = useRef(new Set());
+  // Tickets that arrive after the page loaded start unread, so a new customer is noticed.
+  const loadedOnce = useRef(false);
   // Bumped by every change made from this page, so a poll that started earlier cannot overwrite it.
   const mutation = useRef(0);
+  // Set by the poll loop. Asks for a check soon, for example right after the agent sends a message.
+  const pollSoon = useRef(() => {});
 
   const refresh = useCallback(async () => {
     const seq = mutation.current;
@@ -321,8 +352,10 @@ export default function Crm({ user, onSignedOut }) {
     setTickets(d.tickets);
     setReasons(d.extensionReasons);
     setMaxTabs(d.maxOpenTabs);
+    setAutoAssigned(Boolean(d.autoAssigned));
+    setIncoming(Boolean(d.incoming));
+    setNotice(d.notice ?? null);
     setOffset(Date.parse(d.serverNow) - Date.now());
-    setActiveId((id) => (id && d.tickets.some((t) => t.id === id) ? id : d.tickets[0]?.id ?? null));
     return d;
   }, []);
 
@@ -333,8 +366,16 @@ export default function Crm({ user, onSignedOut }) {
     const tick = async () => {
       const data = await refresh().catch(() => null);
       if (stopped) return;
-      const waiting = data?.tickets?.some((t) => t.customerTyping || t.status === 'grading');
-      timer = setTimeout(tick, document.hidden ? 30000 : waiting ? 3000 : 10000);
+      const waiting = data?.incoming || data?.tickets?.some((t) => t.customerTyping || t.status === 'grading');
+      // A customer who is away can come back any moment, so check a little more often. A trainee
+      // with no ticket is waiting for the next one, which also arrives on a poll.
+      const away = data?.tickets?.some((t) => t.replyPending) || (data?.autoAssigned && !data?.tickets?.length);
+      timer = setTimeout(tick, document.hidden ? 30000 : waiting ? 3000 : away ? 5000 : 10000);
+    };
+    pollSoon.current = () => {
+      if (stopped) return;
+      clearTimeout(timer);
+      timer = setTimeout(tick, 1500);
     };
     tick();
     return () => {
@@ -342,6 +383,23 @@ export default function Crm({ user, onSignedOut }) {
       clearTimeout(timer);
     };
   }, [refresh]);
+
+  // No ticket in the URL, or one that is finished or not this person's: show the first open one.
+  const missingRef = useRef(null);
+  useEffect(() => {
+    if (!tickets || activeId || (!ref && !tickets.length)) return;
+    if (ref && missingRef.current !== ref && !tickets.some((t) => t.ref === ref)) {
+      missingRef.current = ref;
+      // A ticket that was just finished here is expected to go; anything else is worth saying.
+      if (!finishedRefs.current.has(ref)) setError('That ticket is finished or not assigned to you.');
+    }
+    openTicket(tickets[0] ?? null, true);
+  }, [tickets, activeId, ref, openTicket]);
+
+  useEffect(() => {
+    if (tourRunning && !practice) api.get('/api/tour/crm/practice').then((d) => setPractice(d.ticket)).catch(() => {});
+  }, [tourRunning, practice]);
+  const practiceMode = Boolean(tourRunning && practice && tickets && tickets.length === 0);
 
   // The server files KB reads and searches under the ticket currently in front.
   useEffect(() => {
@@ -351,6 +409,7 @@ export default function Crm({ user, onSignedOut }) {
   const onTicket = useCallback((t) => {
     mutation.current += 1;
     setTickets((list) => list?.map((x) => (x.id === t.id ? t : x)) ?? list);
+    if (t.replyPending || t.customerTyping) pollSoon.current();
   }, []);
 
   async function newTicket() {
@@ -360,7 +419,7 @@ export default function Crm({ user, onSignedOut }) {
       const d = await api.post('/api/tickets', {});
       mutation.current += 1;
       setTickets((list) => [...(list ?? []).filter((x) => x.id !== d.ticket.id), d.ticket]);
-      setActiveId(d.ticket.id);
+      openTicket(d.ticket);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -387,7 +446,15 @@ export default function Crm({ user, onSignedOut }) {
     setConfirm(null);
     try {
       const d = await api.post(`/api/tickets/${ticket.id}/finish`, { stage });
-      onTicket(d.ticket);
+      if (isAdmin) {
+        onTicket(d.ticket);
+      } else {
+        // The ticket leaves the trainee's screen. Its evaluation is for admins only.
+        mutation.current += 1;
+        finishedRefs.current.add(ticket.ref);
+        setTickets((list) => list?.filter((x) => x.id !== ticket.id) ?? list);
+        setInfo('Ticket finished. The next customer will be assigned to you shortly.');
+      }
     } catch (err) {
       setError(err.message);
     }
@@ -413,9 +480,10 @@ export default function Crm({ user, onSignedOut }) {
     for (const t of tickets ?? []) {
       const n = t.conversation.filter((m) => m.role === 'customer').length;
       if (t.id === activeId) seen.current[t.id] = n;
-      else if (seen.current[t.id] === undefined) seen.current[t.id] = n;
+      else if (seen.current[t.id] === undefined) seen.current[t.id] = loadedOnce.current ? 0 : n;
       out[t.id] = n > seen.current[t.id];
     }
+    if (tickets) loadedOnce.current = true;
     return out;
   }, [tickets, activeId]);
   const unreadCount = Object.values(unread).filter(Boolean).length;
@@ -425,28 +493,35 @@ export default function Crm({ user, onSignedOut }) {
     <Box sx={{ height: '100vh', display: 'flex', flexDirection: 'column', bgcolor: c.page, overflow: 'hidden' }}>
       <Box sx={{ display: 'flex', alignItems: 'stretch', height: 44, flex: 'none', borderBottom: `1px solid ${c.line}`, bgcolor: c.page }}>
         <Box sx={{ display: 'flex', overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'none', minWidth: 0 }}>
-          {(tickets ?? []).map((t) => (
+          {(practiceMode ? [practice] : tickets ?? []).map((t) => (
             <TopTab
               key={t.id}
               ticket={t}
-              active={t.id === activeId}
+              active={practiceMode || t.id === activeId}
               unread={unread[t.id]}
               offset={offset}
-              onSelect={() => setActiveId(t.id)}
+              onSelect={() => openTicket(t)}
               onStageMenu={(el) => setStageMenu({ el, ticket: t })}
               onDismiss={() => dismiss(t)}
             />
           ))}
         </Box>
-        <Tooltip title={openCount >= maxTabs ? `Up to ${maxTabs} open tickets` : 'Take a new ticket'} arrow>
-          <span style={{ display: 'flex', alignItems: 'center', padding: '0 6px' }}>
-            <IconButton size="small" aria-label="Take a new ticket" onClick={newTicket} disabled={creating || openCount >= maxTabs}>
-              {creating ? <CircularProgress size={18} /> : <AddOutlined />}
-            </IconButton>
-          </span>
-        </Tooltip>
+        {!autoAssigned && (
+          <Tooltip title={openCount >= maxTabs ? `Up to ${maxTabs} open tickets` : 'Take a new ticket'} arrow>
+            <span style={{ display: 'flex', alignItems: 'center', padding: '0 6px' }}>
+              <IconButton size="small" aria-label="Take a new ticket" onClick={newTicket} disabled={creating || openCount >= maxTabs}>
+                {creating ? <CircularProgress size={18} /> : <AddOutlined />}
+              </IconButton>
+            </span>
+          </Tooltip>
+        )}
+        {autoAssigned && incoming && (tickets ?? []).length > 0 && (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, px: 1.5, color: c.label, fontSize: 13.5, flex: 'none' }}>
+            <CircularProgress size={14} sx={{ color: c.label }} /> New customer connecting…
+          </Box>
+        )}
         <Box sx={{ flex: 1 }} />
-        <Button href="/kb" target="_blank" rel="noopener" startIcon={<MenuBookOutlined />} sx={{ color: c.text, my: 'auto', mr: 0.5, flex: 'none' }}>Knowledge Hub</Button>
+        <Button data-tour="kb-button" href="/kb" target="_blank" rel="noopener" startIcon={<MenuBookOutlined />} sx={{ color: c.text, my: 'auto', mr: 0.5, flex: 'none' }}>Knowledge Hub</Button>
         <Box
           role="button"
           tabIndex={0}
@@ -460,10 +535,11 @@ export default function Crm({ user, onSignedOut }) {
           <ExpandMore sx={{ fontSize: 20 }} />
         </Box>
         <IconButton
+          data-tour="bell"
           aria-label={`${unreadCount} tabs with new messages`}
           onClick={() => {
             const next = (tickets ?? []).find((t) => unread[t.id]);
-            if (next) setActiveId(next.id);
+            if (next) openTicket(next);
           }}
           sx={{ mr: 1, my: 'auto' }}
         >
@@ -471,7 +547,7 @@ export default function Crm({ user, onSignedOut }) {
         </IconButton>
         <Menu anchorEl={userMenu} open={Boolean(userMenu)} onClose={() => setUserMenu(null)}>
           <MenuItem disabled sx={{ opacity: '1 !important', fontSize: 13.5, color: c.label }}>{user.displayName}</MenuItem>
-          <MenuItem onClick={() => { setUserMenu(null); setResultsOpen(true); }}>My results</MenuItem>
+          {isAdmin && <MenuItem onClick={() => { setUserMenu(null); setResultsOpen(true); }}>My results</MenuItem>}
           {user.role === 'admin' && <MenuItem component="a" href="/admin">Admin dashboard</MenuItem>}
           <MenuItem onClick={signOut}>Sign out</MenuItem>
         </Menu>
@@ -484,6 +560,34 @@ export default function Crm({ user, onSignedOut }) {
 
       {tickets === null ? (
         <Box sx={{ flex: 1, display: 'grid', placeItems: 'center' }}><CircularProgress /></Box>
+      ) : practiceMode ? (
+        <TicketView ticket={practice} user={user} visible reasons={reasons} onTicket={() => {}} onPickStage={() => {}} onError={() => {}} />
+      ) : tickets.length === 0 && autoAssigned ? (
+        <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', p: 2 }}>
+          <Box sx={{ textAlign: 'center', maxWidth: 460 }}>
+            {notice === 'tour' ? (
+              <>
+                <ConfirmationNumberOutlined sx={{ fontSize: 44, color: c.label }} />
+                <Typography sx={{ fontWeight: 600, fontSize: 20, mt: 1 }}>Take the short tour first</Typography>
+                <Typography sx={{ color: c.label, fontSize: 14.5, mt: 0.5 }}>Your first customer is assigned when the CRM tour is finished.</Typography>
+              </>
+            ) : notice === 'daily_limit' ? (
+              <>
+                <ConfirmationNumberOutlined sx={{ fontSize: 44, color: c.label }} />
+                <Typography sx={{ fontWeight: 600, fontSize: 20, mt: 1 }}>That is all for today</Typography>
+                <Typography sx={{ color: c.label, fontSize: 14.5, mt: 0.5 }}>You have reached today's ticket limit. Please come back tomorrow, or ask your trainer.</Typography>
+              </>
+            ) : (
+              <>
+                <CircularProgress size={34} sx={{ color: c.label }} />
+                <Typography sx={{ fontWeight: 600, fontSize: 20, mt: 1.5 }}>{incoming ? 'A customer is connecting…' : 'Waiting for the next customer'}</Typography>
+                <Typography sx={{ color: c.label, fontSize: 14.5, mt: 0.5 }}>
+                  Tickets are assigned to you automatically. Each one is a separate customer, by chat or by email. Investigate in the tabs, use the Knowledge Hub, then set the ticket to Resolved when the customer is fully handled.
+                </Typography>
+              </>
+            )}
+          </Box>
+        </Box>
       ) : tickets.length === 0 ? (
         <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', p: 2 }}>
           <Box sx={{ textAlign: 'center', maxWidth: 460 }}>
@@ -507,17 +611,21 @@ export default function Crm({ user, onSignedOut }) {
         <DialogTitle sx={{ fontWeight: 600 }}>Finish this ticket?</DialogTitle>
         <DialogContent>
           <Typography sx={{ fontSize: 14.5 }}>
-            Setting it to {PIPELINE.find(([k]) => k === confirm?.stage)?.[1]} ends the chat and sends your handling for evaluation. You will not be able to reply after this.
+            Setting it to {PIPELINE.find(([k]) => k === confirm?.stage)?.[1]} ends the {confirm?.ticket.channel === 'email' ? 'email thread' : 'chat'} and closes the ticket. You will not be able to reply after this.
           </Typography>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
           <Button onClick={() => setConfirm(null)} sx={{ color: c.text }}>Keep working</Button>
-          <Button variant="contained" onClick={finish} sx={{ bgcolor: c.dark, '&:hover': { bgcolor: '#000' } }}>Finish and evaluate</Button>
+          <Button variant="contained" onClick={finish} sx={{ bgcolor: c.dark, '&:hover': { bgcolor: '#000' } }}>{isAdmin ? 'Finish and evaluate' : 'Finish ticket'}</Button>
         </DialogActions>
       </Dialog>
-      <MyResults open={resultsOpen} onClose={() => setResultsOpen(false)} />
+      {isAdmin && <MyResults open={resultsOpen} onClose={() => setResultsOpen(false)} />}
+      <TourHost page="crm" steps={CRM_TOUR} ready={tickets !== null} onRunning={setTourRunning} doneLabel={autoAssigned ? 'Start handling' : 'Done'} />
       <Snackbar open={Boolean(error)} autoHideDuration={6000} onClose={() => setError('')} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
         <Alert severity="error" onClose={() => setError('')}>{error}</Alert>
+      </Snackbar>
+      <Snackbar open={Boolean(info) && !error} autoHideDuration={5000} onClose={() => setInfo('')} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
+        <Alert severity="success" onClose={() => setInfo('')}>{info}</Alert>
       </Snackbar>
     </Box>
   );

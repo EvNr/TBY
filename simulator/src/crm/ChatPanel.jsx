@@ -18,7 +18,7 @@ import { c } from '../theme.js';
 import { fmtTime, DecorIcon } from './common.jsx';
 import { api, logActivity } from '../api.js';
 
-const BOLD = /(\bGroup\b|\bgeneral\b|Tabby_assistant|helpdesk_service|\bNew\b|\bOpened\b|\bPending\b|\bEscalated\b|\bHold\b|\bResolved\b|\bClosed\b)/;
+const BOLD = /(\bGroup\b|\bgeneral\b|Tabby Bot|helpdesk_service|\bNew\b|\bOpened\b|\bPending\b|\bEscalated\b|\bHold\b|\bResolved\b|\bClosed\b)/;
 
 function SystemLine({ m, agent }) {
   const parts = m.text.split(new RegExp(`${BOLD.source}|(${agent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`)).filter(Boolean);
@@ -152,7 +152,24 @@ export default function ChatPanel({ ticket, user, visible, onTicket, fullscreen,
           </IconButton>
         </Tooltip>
       </Box>
-      <Box sx={{ flex: 1, minHeight: 0, bgcolor: c.card, borderRadius: '0 14px 14px 14px', display: 'flex', flexDirection: 'column', p: 1.25, position: 'relative' }}>
+      <Box data-tour="chat" sx={{ flex: 1, minHeight: 0, bgcolor: c.card, borderRadius: '0 14px 14px 14px', display: 'flex', flexDirection: 'column', p: 1.25, position: 'relative' }}>
+        {ticket.handover && (
+          <Alert severity="info" sx={{ mb: 1, mr: 6, flex: 'none', fontSize: 13.5, maxHeight: '40%', overflowY: 'auto' }}>
+            <b>Handover from {ticket.handover.fromUser}.</b> The customer came back after the ticket was resolved. Read the summary, the earlier conversation and the internal notes before you reply.
+            {ticket.handover.summary && (
+              <Box dir="auto" sx={{ mt: 0.75 }}><b>Summary:</b> {ticket.handover.summary}</Box>
+            )}
+            {(() => {
+              const notes = ticket.conversation.filter((m) => m.role === 'note' && m.prior);
+              return notes.length > 0 ? (
+                <Box sx={{ mt: 0.75 }}>
+                  <b>Internal notes:</b>
+                  {notes.map((n) => <Box key={n.id} dir="auto" sx={{ pl: 1 }}>- {n.text}</Box>)}
+                </Box>
+              ) : null;
+            })()}
+          </Alert>
+        )}
         <Tooltip title={hideSystem ? 'Show system events' : 'Hide system events'} arrow>
           <IconButton
             size="small"
@@ -175,6 +192,7 @@ export default function ChatPanel({ ticket, user, visible, onTicket, fullscreen,
         </Box>
         {error && <Alert severity="error" onClose={() => setError('')} sx={{ mt: 1 }}>{error}</Alert>}
         <Box
+          data-tour="composer"
           sx={{
             mt: 1,
             flex: 'none',

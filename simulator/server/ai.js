@@ -1,33 +1,21 @@
 // ai.js: AI calls with a daily spend cap. Customers use Gemini first and Claude Haiku as the
-// fallback. Grading uses Claude Opus at low effort.
+// fallback. Grading uses Claude Opus at medium effort.
 //
 // AI_PROVIDER=mock runs offline with canned text. The automated tests use it, so they never spend.
 
 import Anthropic from '@anthropic-ai/sdk';
-import { readFileSync, existsSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { db } from './db.js';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-
-// Locally, keys may sit in TBY/.env. Only the requested line is read from it.
-function fromParentEnv(name) {
-  const file = path.join(here, '..', '..', '.env');
-  if (!existsSync(file)) return '';
-  const m = readFileSync(file, 'utf8').match(new RegExp(`^\\s*${name}\\s*=\\s*"?([^"\\r\\n]+)"?\\s*$`, 'm'));
-  return m ? m[1].trim() : '';
-}
-const secret = (name) => process.env[name] || fromParentEnv(name);
-const anthropicKey = () => secret('ANTHROPIC_API_KEY');
-const geminiKeys = () => ['GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3'].map(secret).filter(Boolean);
+// Keys come only from the environment. The local entry, server/index.js, fills it from .env files.
+const anthropicKey = () => process.env.ANTHROPIC_API_KEY || '';
+const geminiKeys = () => ['GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3'].map((name) => process.env[name]).filter(Boolean);
 
 const mockMode = () => process.env.AI_PROVIDER === 'mock';
 export const customerProvider = () => (process.env.AI_CUSTOMER_PROVIDER === 'anthropic' ? 'anthropic' : 'gemini');
 export const geminiModel = () => process.env.AI_MODEL_GEMINI || 'gemini-flash-latest';
 export const customerModel = () => process.env.AI_MODEL_CUSTOMER || 'claude-haiku-5-5';
 export const graderModel = () => process.env.AI_MODEL_GRADER || 'claude-opus-5-5';
-const graderEffort = () => process.env.AI_GRADER_EFFORT || 'low';
+const graderEffort = () => process.env.AI_GRADER_EFFORT || 'medium';
 
 const DEFAULT_BUDGET = 1;
 export function dailyBudget() {
@@ -49,7 +37,8 @@ const PRICES = {
 const priceFor = (model) => (model.startsWith('gemini') ? PRICES.gemini : PRICES[model] ?? PRICES['claude-opus-5-5']);
 
 // Expected cost of one call, charged up front and corrected afterwards, so parallel calls see it.
-const ESTIMATE_USD = { customer: 0.002, grader: 0.15 };
+// kb answers a question from the Knowledge Hub, summary writes a handover summary.
+const ESTIMATE_USD = { customer: 0.002, grader: 0.25, kb: 0.004, summary: 0.002 };
 
 let client = null;
 function getClient() {
@@ -74,8 +63,20 @@ export async function spendToday() {
   return (await db.get('SELECT COALESCE(SUM(cost_usd),0) AS c FROM ai_usage WHERE day=?', today())).c;
 }
 
+// What an admin must fix before real customers and grading can run. Shown on the admin dashboard.
+export function aiSetupWarnings() {
+  if (mockMode()) {
+    return ['AI_PROVIDER is set to mock, so customers and grading are offline and fake. Remove AI_PROVIDER from the environment variables (on Vercel: Settings, Environment Variables), then redeploy.'];
+  }
+  const out = [];
+  if (!anthropicKey()) out.push('ANTHROPIC_API_KEY is not set, so tickets cannot be graded. Add it to the environment variables, then redeploy.');
+  if (!anthropicKey() && !geminiKeys().length) out.push('No AI key is set, so customers cannot reply. Add GEMINI_API_KEY or ANTHROPIC_API_KEY.');
+  return out;
+}
+
 export async function usageReport() {
   return {
+    warnings: aiSetupWarnings(),
     provider: mockMode() ? 'mock' : `customers: ${customerProvider()}`,
     budget: dailyBudget(),
     spentToday: await spendToday(),
@@ -152,9 +153,9 @@ function finalText(response) {
 }
 
 // One customer turn on Gemini. Tries each key, because a key can be rate limited or disabled.
-async function geminiTurn({ system, messages }) {
+async function geminiTurn({ system, messages, purpose = 'customer' }) {
   const model = geminiModel();
-  const estimate = await reserveBudget(model, 'customer');
+  const estimate = await reserveBudget(model, purpose);
   const body = JSON.stringify({
     system_instruction: { parts: [{ text: system }] },
     contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
@@ -184,10 +185,10 @@ async function geminiTurn({ system, messages }) {
       continue;
     }
     const u = data.usageMetadata ?? {};
-    await settle(model, model, 'customer', estimate, { input_tokens: u.promptTokenCount ?? 0, output_tokens: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0) });
+    await settle(model, model, purpose, estimate, { input_tokens: u.promptTokenCount ?? 0, output_tokens: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0) });
     return text;
   }
-  await addUsage(model, 'customer', 0, 0, 0, -estimate);
+  await addUsage(model, purpose, 0, 0, 0, -estimate);
   console.error('[ai] Gemini failed on every key. Last result:', lastStatus);
   throw new AiError('The AI service is not available right now.', 'gemini');
 }
@@ -235,6 +236,37 @@ export async function customerTurn({ system, messages, mockText }) {
     }
   }
   throw lastError instanceof AiError ? lastError : translateError(lastError);
+}
+
+// A short helper answer for staff: a Knowledge Hub answer or a handover summary. Claude Haiku first,
+// with the large, unchanging system prompt cached, then Gemini. purpose is 'kb' or 'summary'.
+export async function assistTurn({ purpose, system, user, mockText }) {
+  if (mockMode()) return mockText;
+  const hasClaude = Boolean(anthropicKey());
+  if (!hasClaude && !geminiKeys().length) throw new AiError('The AI service is not set up yet. Please tell your trainer.', 'no_key');
+  if (hasClaude) {
+    const model = customerModel();
+    const estimate = await reserveBudget(model, purpose);
+    try {
+      const response = await getClient().messages.create({
+        model,
+        max_tokens: 1200,
+        system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+        messages: [{ role: 'user', content: user }],
+        ...(model.includes('haiku') ? { thinking: { type: 'disabled' } } : {}),
+        output_config: { effort: 'low' },
+      }, { timeout: 30000, maxRetries: 1 });
+      await settle(model, response.model ?? model, purpose, estimate, response.usage);
+      const text = response.stop_reason === 'refusal' ? '' : textOf(response);
+      if (text) return text;
+    } catch (err) {
+      logFailure(`${purpose} call`, err);
+      if (!(err instanceof Anthropic.APIConnectionTimeoutError)) await addUsage(model, purpose, 0, 0, 0, -estimate);
+      if (err instanceof AiError && err.code === 'budget') throw err;
+      if (!geminiKeys().length) throw translateError(err);
+    }
+  }
+  return geminiTurn({ system, messages: [{ role: 'user', content: user }], purpose });
 }
 
 // One evaluation. Returns the JSON object the schema describes.

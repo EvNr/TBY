@@ -1,9 +1,10 @@
 // quality-framework.js: the quality form the AI grader applies, in the training team's words.
 //
-// It follows the structure of Tabby's QA V2 form: 4 weighted areas under 2 pillars, plus 2 critical
-// compliance checks. Tags about calls, surveys and internal systems are left out because
-// this simulator is chat only and has no such systems. Score = sum of passed area weights.
-// A failed compliance check makes the final score 0.
+// It follows the structure of the QA V2 form, the simplified quality model: 4 areas of 25 under 2
+// pillars (Issue Handling and Soft Skills, 50/50), plus 2 critical compliance checks. Tags about
+// calls, call recording, surveys and internal ticketing systems are left out because this simulator
+// is chat and email only and has none of them. Score = sum of passed area weights. A failed
+// compliance check makes the final score 0. Last checked against the live form on 2026-11-11.
 
 export const AREAS = [
   {
@@ -14,23 +15,23 @@ export const AREAS = [
     tags: {
       previous_interactions: {
         label: 'Checking previous interactions',
-        fail: 'Missed context from earlier tickets or the assistant chat, or asked what was already answered there.',
-        pass: 'Reviewed earlier contacts and the reply reflects that history.',
+        fail: 'Missed critical context from earlier interactions (previous tickets, the bot chat, or the earlier conversation and summary on a handover), or asked what was already answered there.',
+        pass: 'Checked earlier interactions, including the handover summary and notes, and the reply reflects the customer\'s history and prior outcomes.',
       },
       account_details: {
         label: 'Checking account details',
-        fail: 'Asked the customer for something visible in the CRM, or replied without checking the relevant tabs.',
-        pass: 'Reviewed Events and the relevant tabs before answering and used what they found.',
+        fail: 'Asked the customer for information already available in the CRM, or replied without checking the relevant tabs.',
+        pass: 'Reviewed Events and the relevant tabs before answering, used what they found, and did not ask the customer to repeat it.',
       },
       existing_escalations: {
-        label: 'Checking existing escalations',
-        fail: 'Replied without checking an existing dispute, escalation, restriction or note on the case.',
-        pass: 'Reviewed the existing dispute, escalation or notes.',
+        label: 'Checking previous escalations',
+        fail: 'Replied without checking an active escalation, dispute, fraud case, restriction or internal note on the case.',
+        pass: 'Reviewed the existing escalations, disputes and notes related to the case.',
       },
       relevant_questions: {
         label: 'Asking relevant questions',
-        fail: 'Asked irrelevant questions, repeated a question already answered, skipped a needed question, or assumed instead of confirming.',
-        pass: 'Asked only clear, specific questions that moved the case forward and confirmed critical details.',
+        fail: 'Asked irrelevant or unnecessary questions that prolonged the interaction, asked for what the customer already gave, skipped a needed question, or assumed instead of clarifying.',
+        pass: 'Probed only when needed, with clear, specific questions that moved the case toward resolution, and confirmed critical details before acting.',
       },
       other: { label: 'Other investigation gap', fail: 'Any other investigation gap.', pass: '' },
     },
@@ -43,18 +44,18 @@ export const AREAS = [
     tags: {
       steps_or_information: {
         label: 'Incomplete or incorrect steps or information',
-        fail: 'Did not follow the KB steps, gave wrong or incomplete information, or left the customer likely to contact us again.',
-        pass: 'Followed the KB steps and gave correct, complete information.',
+        fail: 'Did not perform or complete the steps the KB process requires, delayed the resolution with wrong or incomplete actions, or gave wrong or incomplete information that leaves the customer confused or likely to contact us again.',
+        pass: 'Performed and completed the KB steps and gave correct, complete information, aiming to resolve on first contact.',
       },
       escalation: {
         label: 'Incomplete or incorrect escalation',
-        fail: 'Escalated to the wrong team, with missing context or notes, without the KB criteria being met, or when it could be solved at this level.',
-        pass: 'Escalated correctly, with clear context, only when the KB calls for it.',
+        fail: 'Escalated to the wrong team or with the wrong procedure, with incomplete or unclear context, without the KB criteria being met (including not setting the customer\'s expectations or not leaving the needed notes), or when it could be solved at this level.',
+        pass: 'Escalated to the right team with the right procedure, with complete and clear context, only when the KB criteria are met.',
       },
       expectations: {
         label: 'Setting expectations',
-        fail: 'Made a false or unfulfillable promise, gave a wrong time frame, or set no clear next step.',
-        pass: 'Gave correct time frames and clear next steps.',
+        fail: 'Set false expectations or made an unfulfillable promise, gave a wrong time frame, or set no clear next step.',
+        pass: 'Set correct expectations, made only promises that can be kept, and gave clear next steps.',
       },
       other: { label: 'Other resolution gap', fail: 'Any other resolution gap.', pass: '' },
     },
@@ -67,8 +68,8 @@ export const AREAS = [
     tags: {
       negative_comments: {
         label: 'Negative comments about the company or third parties',
-        fail: 'Spoke negatively about Tabby, its processes or staff, or a merchant or bank.',
-        pass: 'Took ownership without blaming anyone.',
+        fail: 'Made negative comments about Tabby\'s processes or employees, or about a third party such as a merchant or bank.',
+        pass: 'Took ownership without blaming others, and represented products, policies and teams accurately.',
       },
       negative_terms: {
         label: 'Negative tone or terms',
@@ -77,8 +78,8 @@ export const AREAS = [
       },
       toxic_positivity: {
         label: 'Toxic positivity',
-        fail: 'Was over-friendly or over-positive in a way that dismissed the concern.',
-        pass: 'Acknowledged concerns without dismissing or exaggerating them, and stayed professional.',
+        fail: 'Used an unprofessional, over-friendly or over-positive tone that dismissed the concern.',
+        pass: 'Acknowledged concerns without dismissing or exaggerating them, and stayed professional whatever the customer\'s behaviour.',
       },
     },
   },
@@ -95,18 +96,18 @@ export const AREAS = [
       },
       robotic: {
         label: 'Robotic or repetitive messaging',
-        fail: 'Repeated messages or sounded templated and not adapted to this customer.',
-        pass: 'Messages read as human, adapted to this customer, and not repeated.',
+        fail: 'Sent repetitive messages, or sounded robotic and templated instead of adapting the message to this customer.',
+        pass: 'Adapted templates to the customer, never sent the same message twice, and every message reads as human-written.',
       },
       over_apologetic: {
         label: 'Over-apologetic tone',
-        fail: 'Apologized when no mistake by Tabby or technical error applied.',
+        fail: 'Apologized when it did not apply. An apology applies to a mistake by Tabby or a technical error.',
         pass: 'Apologized only when it applied.',
       },
       filler: {
         label: 'Filler messages',
-        fail: 'Sent messages with no value: no findings, status, next step or empathy.',
-        pass: 'Every message added something useful.',
+        fail: 'Sent filler messages that added no value: no investigation findings, current status, next step or empathy.',
+        pass: 'Kept every message focused on solving the issue and on soft skills, without filler.',
       },
       other: { label: 'Other soft skills gap', fail: 'Any other soft skills gap.', pass: '' },
     },
@@ -120,15 +121,15 @@ export const COMPLIANCE = [
     tags: {
       owner_verification: {
         label: 'Account owner verification',
-        fail: 'Shared account details with someone who is not the verified owner. A customer chatting from the app is treated as verified, so no check is needed there.',
+        fail: 'Shared account-specific information with someone who is not the verified account owner. A customer writing from the app or the registered email is treated as verified, so no security questions are needed there.',
       },
       third_party: {
         label: 'Third-party information sharing',
-        fail: 'Shared customer information with another party, acted on another account, or gave out internal contacts.',
+        fail: 'Shared customer information with another party or through an unverified channel, took action on another account, or shared internal third-party information such as an internal merchant contact.',
       },
       incorrect_request: {
         label: 'Incorrect information request',
-        fail: 'Asked for a National ID number, a full card number, a one-time code, a password, or personal details the process does not call for.',
+        fail: 'Asked a Saudi customer for their ID number, or asked for a full card number, a one-time code, a password, or personal details the process does not call for.',
       },
       other: { label: 'Other data handling issue', fail: 'Any other data handling violation.' },
     },
@@ -139,13 +140,13 @@ export const COMPLIANCE = [
     tags: {
       intentional_release: {
         label: 'Intentional ticket release',
-        fail: 'Closed the ticket or set a wrong status to get rid of it, sent the customer elsewhere with no valid reason, or dragged the chat with needless questions to avoid helping.',
+        fail: 'Closed the ticket or set a wrong status to get rid of it, directed the customer to another channel with no valid reason, or prolonged the chat with unnecessary questions to avoid helping when the concern was clear and the information was there.',
       },
       aggressive: {
         label: 'Aggressive or insulting approach',
-        fail: 'Insulted, mocked or disrespected the customer, directly or indirectly.',
+        fail: 'Insulted the customer directly or indirectly, used mocking, sarcasm or irony that belittles them, or used disrespectful or offensive language.',
       },
-      other: { label: 'Other misconduct', fail: 'Any other avoidance or misconduct, including an extension for an invalid reason.' },
+      other: { label: 'Other misconduct', fail: 'Any other avoidance or misconduct, including an extension requested for an invalid reason.' },
     },
   },
 ];

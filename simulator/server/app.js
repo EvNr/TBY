@@ -12,11 +12,14 @@ import {
 import {
   addAgentMessage, clientTicket, createTicket, dismissTicket, extensionReasons, finishTicket, listOpenTickets,
   logClientActivity, logServerActivity, myGradedTicket, myResults, ownedTicket, runProcedure, setStage, traineeResults, adminTicket,
+  regradeTicket, traineeLevel, adminTicketList, reviewTicket, addReviewComment, deleteReviewComment,
+  demoTicket, manualAssessment, saveManualAssessment, calibrationReport,
 } from './tickets.js';
-import { ARTICLES, CATEGORIES, articleBySlug, articleToText } from '../content/articles.js';
+import { askKb, searchKb } from './kbassist.js';
+import { ARTICLES, CATEGORIES, articleBySlug } from '../content/articles.js';
 import { ARTICLES_AR, CATEGORIES_AR } from '../content/articles.ar.js';
 import { TRAINING, listTrainingValues } from '../content/training-config.js';
-import { usageReport } from './ai.js';
+import { AiError, aiSetupWarnings, usageReport } from './ai.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
@@ -27,7 +30,8 @@ export function buildApp() {
   const app = express();
   app.disable('x-powered-by');
   // Behind a reverse proxy, req.ip must be the real client, not the proxy. Vercel is one proxy.
-  app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS ?? (process.env.VERCEL ? 1 : 0)));
+  // An empty value counts as unset, so a pasted .env.example does not turn this off on Vercel.
+  app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS || (process.env.VERCEL ? 1 : 0)));
 
   app.use((req, res, next) => {
     res.set({
@@ -76,16 +80,21 @@ export function buildApp() {
 
   // ── Tickets (each browser tab of the CRM is one ticket) ─────────────────────
   const anyUser = requireAuth();
+  const admin = requireAuth('admin');
   const ticketParam = async (req, res) => {
     const t = await ownedTicket(req.params.id, req.user.id);
     if (!t) res.status(404).json({ error: 'Ticket not found.' });
     return t;
   };
 
+  const autoAssigned = (u) => u.role === 'trainee' && TRAINING.assignment.enabled;
   app.get('/api/tickets', anyUser, async (req, res) => {
-    res.json({ tickets: await listOpenTickets(req.user.id), serverNow: nowIso(), maxOpenTabs: TRAINING.simulator.maxOpenTabs, extensionReasons: extensionReasons() });
+    const { tickets, incoming, notice } = await listOpenTickets(req.user);
+    res.json({ tickets, incoming, notice, autoAssigned: autoAssigned(req.user), serverNow: nowIso(), maxOpenTabs: TRAINING.simulator.maxOpenTabs, extensionReasons: extensionReasons() });
   });
   app.post('/api/tickets', anyUser, async (req, res) => {
+    // Trainees do not pick tickets. They arrive on their own, see deliverTickets in tickets.js.
+    if (autoAssigned(req.user)) return res.status(403).json({ error: 'Tickets are assigned to you automatically.' });
     // Only admins can pick. For trainees every customer is a surprise.
     const opts = req.user.role === 'admin' ? { lang: req.body?.lang, scenarioId: req.body?.scenarioId, moodKey: req.body?.moodKey, channel: req.body?.channel } : {};
     send(res, await createTicket(req.user, opts));
@@ -95,7 +104,7 @@ export function buildApp() {
     if (!t) return;
     const r = await addAgentMessage(t, req.body?.kind === 'note' ? 'note' : 'chat', req.body?.text, req.user, req.body?.subject);
     if (r.error) return send(res, r);
-    res.json({ ticket: clientTicket(await ownedTicket(t.id, req.user.id)) });
+    res.json({ ticket: clientTicket(await ownedTicket(t.id, req.user.id), req.user) });
   });
   app.post('/api/tickets/:id/activity', anyUser, async (req, res) => {
     const t = await ticketParam(req, res);
@@ -114,34 +123,79 @@ export function buildApp() {
     if (!t) return;
     const r = await runProcedure(t, req.body?.name, req.body?.params, req.user);
     if (r.error) return send(res, r);
-    res.json({ ticket: clientTicket(await ownedTicket(t.id, req.user.id)), result: r.result });
+    res.json({ ticket: clientTicket(await ownedTicket(t.id, req.user.id), req.user), result: r.result });
   });
   app.post('/api/tickets/:id/stage', anyUser, async (req, res) => {
     const t = await ticketParam(req, res);
     if (!t) return;
     const r = await setStage(t, req.body?.stage, req.user);
     if (r.error) return send(res, r);
-    res.json({ ticket: clientTicket(await ownedTicket(t.id, req.user.id)) });
+    res.json({ ticket: clientTicket(await ownedTicket(t.id, req.user.id), req.user) });
   });
   app.post('/api/tickets/:id/finish', anyUser, async (req, res) => {
     const t = await ticketParam(req, res);
     if (!t) return;
     const r = await finishTicket(t, req.body?.stage, req.user);
     if (r.error) return send(res, r);
-    res.json({ ticket: clientTicket(await ownedTicket(t.id, req.user.id)) });
+    res.json({ ticket: clientTicket(await ownedTicket(t.id, req.user.id), req.user) });
   });
   app.post('/api/tickets/:id/dismiss', anyUser, async (req, res) => {
     const t = await ticketParam(req, res);
     if (!t) return;
     send(res, await dismissTicket(t));
   });
-  app.get('/api/my/results', anyUser, async (req, res) => {
+  // Scores are for admins only. A trainee never sees an evaluation.
+  app.get('/api/my/results', admin, async (req, res) => {
     res.json({ results: await myResults(req.user.id) });
   });
-  app.get('/api/my/tickets/:id', anyUser, async (req, res) => {
-    const t = await myGradedTicket(req.params.id, req.user.id);
+  app.get('/api/my/tickets/:id', admin, async (req, res) => {
+    const t = await myGradedTicket(req.params.id, req.user);
     if (!t) return res.status(404).json({ error: 'Ticket not found.' });
     res.json({ ticket: t });
+  });
+
+  // Ticket links use the ticket's unique id (a UUID), like the real CRM.
+  const refOk = (ref) => /^[0-9a-f-]{36}$/i.test(String(ref));
+
+  // ── Guided tour ─────────────────────────────────────────────────────────────
+  // A trainee sees each page's tour on their first visit. On a later sign-in they are asked once
+  // whether to see it again. After that it is never offered.
+  const TOUR_PAGES = new Set(['crm', 'kb']);
+  app.get('/api/tour/:page', anyUser, async (req, res) => {
+    if (!TOUR_PAGES.has(req.params.page) || req.user.role !== 'trainee') return res.json({ mode: 'none' });
+    const row = await db.get('SELECT views, last_session, updated_at FROM tours WHERE user_id=? AND page=?', req.user.id, req.params.page);
+    const views = row?.views ?? 0;
+    let mode = views === 0 ? 'auto' : views === 1 && row.last_session !== req.user.token_hash ? 'offer' : 'none';
+    // A CRM tour left halfway, for example by a page refresh, starts again: tickets wait for it.
+    if (req.params.page === 'crm' && views > 0 && mode !== 'offer') {
+      const done = await db.get("SELECT views FROM tours WHERE user_id=? AND page='crm_done'", req.user.id);
+      if (!done && Date.parse(row.updated_at) > Date.now() - 15 * 60000) mode = 'auto';
+    }
+    res.json({ mode });
+  });
+  // A sample ticket to show under the CRM tour before any real ticket has arrived.
+  app.get('/api/tour/crm/practice', anyUser, (req, res) => {
+    res.json({ ticket: demoTicket(req.user) });
+  });
+  // The trainee finished or skipped the CRM tour. Tickets start arriving after this.
+  app.post('/api/tour/crm/done', anyUser, async (req, res) => {
+    if (req.user.role === 'trainee') {
+      await db.run(
+        `INSERT INTO tours (user_id, page, views, last_session, updated_at) VALUES (?, 'crm_done', 1, ?, ?)
+         ON CONFLICT (user_id, page) DO UPDATE SET updated_at = excluded.updated_at`,
+        req.user.id, req.user.token_hash, nowIso(),
+      );
+    }
+    res.json({ ok: true });
+  });
+  app.post('/api/tour/:page/seen', anyUser, async (req, res) => {
+    if (!TOUR_PAGES.has(req.params.page) || req.user.role !== 'trainee') return res.json({ ok: true });
+    await db.run(
+      `INSERT INTO tours (user_id, page, views, last_session, updated_at) VALUES (?,?,1,?,?)
+       ON CONFLICT (user_id, page) DO UPDATE SET views = tours.views + 1, last_session = excluded.last_session, updated_at = excluded.updated_at`,
+      req.user.id, req.params.page, req.user.token_hash, nowIso(),
+    );
+    res.json({ ok: true });
   });
 
   // ── Knowledge base ──────────────────────────────────────────────────────────
@@ -160,26 +214,26 @@ export function buildApp() {
     if (!q) return res.json({ results: [] });
     const t = activeTicket(req);
     if (t) await logServerActivity(t, 'kb_search', q);
-    const lang = kbLang(req);
-    const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-    const results = ARTICLES.map((source) => {
-      const a = inLang(source, lang);
-      const raw = articleToText(a);
-      const text = raw.toLowerCase();
-      const title = a.title.toLowerCase();
-      let score = 0;
-      for (const term of terms) {
-        const hits = text.split(term).length - 1;
-        score += hits + (title.includes(term) ? 10 : 0);
-      }
-      if (!terms.every((term) => text.includes(term))) score = 0;
-      const pos = text.indexOf(terms[0]);
-      const snippet = pos >= 0 ? raw.slice(Math.max(0, pos - 60), pos + 140).replace(/\s+/g, ' ') : a.description;
-      return { ...articleMeta(a), score, snippet };
-    })
-      .filter((r) => r.score > 0)
-      .sort((x, y) => y.score - x.score);
-    res.json({ results });
+    res.json({ results: searchKb(q, kbLang(req)) });
+  });
+  // Ask the Knowledge Hub: an AI answer from the articles only. It cannot see the customer.
+  app.post('/api/kb/ask', anyUser, async (req, res) => {
+    const q = String(req.body?.q ?? '').trim().slice(0, 400);
+    if (q.length < 3) return res.status(400).json({ error: 'Type a question first.' });
+    const lang = req.body?.lang === 'ar' ? 'ar' : 'en';
+    const t = activeTicket(req);
+    if (t) {
+      const row = await db.get('SELECT activity_json FROM tickets WHERE id=?', t);
+      const asked = row ? JSON.parse(row.activity_json).filter((a) => a.type === 'kb_ask').length : 0;
+      if (asked >= TRAINING.simulator.maxKbQuestionsPerTicket) return res.status(429).json({ error: 'You have asked the most questions allowed on this ticket. Use search or browse the articles.' });
+      await logServerActivity(t, 'kb_ask', q);
+    }
+    try {
+      res.json(await askKb(q, lang));
+    } catch (err) {
+      if (err instanceof AiError) return res.status(503).json({ error: err.message });
+      throw err;
+    }
   });
   app.get('/api/kb/articles/:slug', anyUser, async (req, res) => {
     const source = articleBySlug(req.params.slug);
@@ -203,21 +257,21 @@ export function buildApp() {
   });
 
   // ── Admin ───────────────────────────────────────────────────────────────────
-  const admin = requireAuth('admin');
 
   app.get('/api/admin/status', admin, (req, res) => {
-    res.json({ generatedPasswordInUse: hasGeneratedAdminPassword() });
+    res.json({ generatedPasswordInUse: hasGeneratedAdminPassword(), aiWarnings: aiSetupWarnings() });
   });
   app.get('/api/admin/trainees', admin, async (req, res) => {
     const rows = await db.all(
       `SELECT u.id, u.username, u.display_name AS "displayName", u.status, u.cohort, u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt",
-              (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.status<>'creating') AS tickets,
+              (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.status NOT IN ('creating','queued')) AS tickets,
               (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL) AS graded,
               (SELECT ROUND(AVG(t.score)) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL) AS "avgScore",
               (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.expires_at>?) AS "signedIn"
        FROM users u WHERE u.role='trainee' ORDER BY u.id DESC`,
       nowIso(),
     );
+    for (const r of rows) r.level = (await traineeLevel(r.id)).capacity;
     res.json({ trainees: rows });
   });
   app.post('/api/admin/trainees', admin, async (req, res) => {
@@ -247,6 +301,34 @@ export function buildApp() {
     const t = await adminTicket(req.params.id);
     if (!t) return res.status(404).json({ error: 'Ticket not found.' });
     res.json({ ticket: t });
+  });
+  app.get('/api/admin/tickets', admin, async (req, res) => {
+    res.json({ tickets: await adminTicketList() });
+  });
+  app.post('/api/admin/review/:ref/manual', admin, async (req, res) => {
+    if (!refOk(req.params.ref)) return res.status(404).json({ error: 'Ticket not found.' });
+    send(res, await saveManualAssessment(req.params.ref, req.body ?? {}, req.user));
+  });
+  app.get('/api/admin/calibration', admin, async (req, res) => {
+    res.json(await calibrationReport());
+  });
+  app.get('/api/admin/review/:ref', admin, async (req, res) => {
+    const r = refOk(req.params.ref) ? await reviewTicket(req.params.ref) : null;
+    if (!r) return res.status(404).json({ error: 'Ticket not found.' });
+    res.json(r);
+  });
+  app.post('/api/admin/review/:ref/comments', admin, async (req, res) => {
+    if (!refOk(req.params.ref)) return res.status(404).json({ error: 'Ticket not found.' });
+    send(res, await addReviewComment(req.params.ref, req.body ?? {}, req.user));
+  });
+  app.post('/api/admin/review/:ref/comments/:cid/delete', admin, async (req, res) => {
+    if (!refOk(req.params.ref) || !/^\d{1,15}$/.test(req.params.cid)) return res.status(404).json({ error: 'Not found.' });
+    send(res, await deleteReviewComment(req.params.ref, req.params.cid));
+  });
+  app.post('/api/admin/tickets/:id/regrade', admin, async (req, res) => {
+    const r = await regradeTicket(req.params.id, req.user);
+    if (r.error) return send(res, r);
+    res.json({ ticket: await adminTicket(req.params.id) });
   });
   app.get('/api/admin/admins', admin, async (req, res) => {
     res.json({ admins: await db.all(`SELECT id, username, display_name AS "displayName", status, last_active_at AS "lastActiveAt" FROM users WHERE role='admin' ORDER BY id`), selfId: req.user.id });

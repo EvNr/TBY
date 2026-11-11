@@ -30,6 +30,7 @@ import AssessmentOutlined from '@mui/icons-material/AssessmentOutlined';
 import { api } from '../api.js';
 import { c } from '../theme.js';
 import { fmtDmyTime } from '../crm/common.jsx';
+import { Link as RouterLink } from 'react-router-dom';
 
 const card = { p: 2.5, borderRadius: 3.5 };
 const dark = { bgcolor: c.dark, '&:hover': { bgcolor: '#000' } };
@@ -101,9 +102,42 @@ function AddTraineesDialog({ open, onClose, onCreated }) {
   );
 }
 
+// One row per ticket. Review opens the full conversation, where comments are pinned for the trainee.
+function TicketRows({ rows, showTrainee }) {
+  return (
+    <TableContainer sx={{ border: `1px solid ${c.line}`, borderRadius: 2 }}>
+      <Table size="small">
+        <TableHead>
+          <TableRow>
+            {showTrainee && <TableCell>Trainee</TableCell>}
+            <TableCell>Scenario</TableCell><TableCell>Customer</TableCell><TableCell>Language, channel</TableCell><TableCell>Status</TableCell><TableCell>Opened</TableCell><TableCell align="right">Score</TableCell><TableCell align="right">Comments</TableCell><TableCell />
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={r.id} hover>
+              {showTrainee && <TableCell sx={{ fontWeight: 500 }}>{r.trainee}</TableCell>}
+              <TableCell>
+                {r.title}
+                {r.handoverFrom && <Typography sx={{ fontSize: 12.5, color: c.label }}>Handover from {r.handoverFrom}</Typography>}
+              </TableCell>
+              <TableCell>{r.mood}</TableCell>
+              <TableCell>{r.lang === 'ar' ? 'Arabic' : 'English'}, {r.channel === 'email' ? 'Email' : 'Chat'}</TableCell>
+              <TableCell>{r.status === 'open' ? <Chip size="small" label="Live" sx={{ bgcolor: c.greenBg, color: c.green, fontWeight: 600 }} /> : r.status === 'queued' ? 'Waiting for the customer' : r.stage}</TableCell>
+              <TableCell>{fmtDmyTime(r.openedAt)}</TableCell>
+              <TableCell align="right" sx={{ fontWeight: 600 }}>{r.score ?? '—'}</TableCell>
+              <TableCell align="right">{r.comments ?? '—'}</TableCell>
+              <TableCell align="right"><Button size="small" component={RouterLink} to={`/admin/ticket/${r.ref}`}>Review</Button></TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </TableContainer>
+  );
+}
+
 function ResultsDialog({ trainee, onClose }) {
   const [rows, setRows] = useState(null);
-  const [ticket, setTicket] = useState(null);
   useEffect(() => {
     if (trainee) api.get(`/api/admin/trainees/${trainee.id}/results`).then((d) => setRows(d.results)).catch(() => setRows([]));
   }, [trainee]);
@@ -112,48 +146,110 @@ function ResultsDialog({ trainee, onClose }) {
     <Dialog open onClose={onClose} fullWidth maxWidth="lg">
       <DialogTitle sx={{ fontWeight: 600 }}>{trainee.displayName}: tickets and scores</DialogTitle>
       <DialogContent>
-        {!rows ? <LinearProgress /> : rows.length === 0 ? <Typography sx={{ color: c.label }}>No tickets yet.</Typography> : (
-          <TableContainer sx={{ border: `1px solid ${c.line}`, borderRadius: 2, mb: 2 }}>
+        {!rows ? <LinearProgress /> : rows.length === 0 ? <Typography sx={{ color: c.label }}>No tickets yet.</Typography> : <TicketRows rows={rows} />}
+      </DialogContent>
+      <DialogActions><Button onClick={onClose} sx={{ color: c.text }}>Close</Button></DialogActions>
+    </Dialog>
+  );
+}
+
+// AI grades next to admins' manual grades on the same form, to find where the grader prompt needs work.
+function CalibrationPanel() {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    api.get('/api/admin/calibration').then(setData).catch((e) => setError(e.message));
+  }, []);
+  const yesNo = (v) => (v ? 'Pass' : 'Fail');
+  function exportCsv() {
+    const keys = data.areas.map((a) => a.key);
+    const head = ['ticket', 'trainee', 'scenario', 'finished', 'ai_score', 'manual_score', 'difference', ...keys.flatMap((k) => [`ai_${k}`, `manual_${k}`]), 'disagreements', 'ai_reasoning_where_different', 'assessor', 'assessor_note'];
+    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = data.tickets.map((t) => [
+      t.ref, t.trainee, t.title, t.finishedAt, t.aiScore, t.manualScore, t.diff,
+      ...keys.flatMap((k) => [yesNo(t.ai[k]), yesNo(t.manual[k])]),
+      t.disagreements.join(' '), Object.entries(t.aiReasoning).map(([k, v]) => `${k}: ${v}`).join(' | '), t.assessor, t.note,
+    ].map(esc).join(','));
+    const blob = new Blob([[head.join(','), ...lines].join('\n')], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'grading-calibration.csv';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+  return (
+    <Paper elevation={0} sx={card}>
+      <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 2, mb: 2, flexWrap: 'wrap' }}>
+        <Box sx={{ flex: 1, minWidth: 260 }}>
+          <Typography sx={{ fontWeight: 600, fontSize: 18 }}>Calibration: AI grades against manual grades</Typography>
+          <Typography sx={{ color: c.label, fontSize: 14 }}>
+            Grade tickets yourself under Review, Manual QA. This page shows where the AI agrees with you, area by area. Export the CSV after the first interviews to tune the grader where it disagrees.
+          </Typography>
+        </Box>
+        {data?.count > 0 && <Button variant="outlined" onClick={exportCsv} sx={{ color: c.text, borderColor: c.line }}>Export CSV</Button>}
+      </Box>
+      {error && <Alert severity="error">{error}</Alert>}
+      {!data && !error && <LinearProgress />}
+      {data?.count === 0 && <Typography sx={{ color: c.label, py: 3, textAlign: 'center' }}>No manual grades yet. Open a graded ticket under Tickets, Review, Manual QA.</Typography>}
+      {data?.count > 0 && (
+        <>
+          <Box sx={{ display: 'flex', gap: 4, mb: 2, flexWrap: 'wrap' }}>
+            {[['Tickets compared', data.count], ['Average gap in points', data.meanAbsDiff], ['AI minus manual, on average', data.meanDiff > 0 ? `+${data.meanDiff}` : data.meanDiff]].map(([k, v]) => (
+              <Box key={k}><Typography sx={{ fontSize: 13, color: c.label }}>{k}</Typography><Typography sx={{ fontSize: 22, fontWeight: 700 }}>{v}</Typography></Box>
+            ))}
+          </Box>
+          <TableContainer sx={{ border: `1px solid ${c.line}`, borderRadius: 2, mb: 3 }}>
             <Table size="small">
-              <TableHead><TableRow><TableCell>Scenario</TableCell><TableCell>Customer</TableCell><TableCell>Language, channel</TableCell><TableCell>Stage</TableCell><TableCell>Opened</TableCell><TableCell align="right">Score</TableCell><TableCell /></TableRow></TableHead>
+              <TableHead><TableRow><TableCell>Area</TableCell><TableCell align="right">Agreement</TableCell><TableCell align="right">AI failed, you passed</TableCell><TableCell align="right">AI passed, you failed</TableCell></TableRow></TableHead>
               <TableBody>
-                {rows.map((r) => (
-                  <TableRow key={r.id} hover>
-                    <TableCell>{r.title}</TableCell>
-                    <TableCell>{r.mood}</TableCell>
-                    <TableCell>{r.lang === 'ar' ? 'Arabic' : 'English'}, {r.channel === 'email' ? 'Email' : 'Chat'}</TableCell>
-                    <TableCell>{r.stage}</TableCell>
-                    <TableCell>{fmtDmyTime(r.openedAt)}</TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 600 }}>{r.score ?? '—'}</TableCell>
-                    <TableCell align="right"><Button size="small" onClick={() => api.get(`/api/admin/tickets/${r.id}`).then((d) => setTicket(d.ticket))}>Open</Button></TableCell>
+                {data.areas.map((a) => (
+                  <TableRow key={a.key}>
+                    <TableCell>{a.label}</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 600, color: a.agreement >= 85 ? c.green : a.agreement >= 70 ? c.orange : c.red }}>{a.agreement}%</TableCell>
+                    <TableCell align="right">{a.aiStricter}</TableCell>
+                    <TableCell align="right">{a.aiLenient}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
           </TableContainer>
-        )}
-        {ticket && (
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 2 }}>
-            <Box>
-              <Typography sx={{ fontWeight: 600, mb: 1 }}>Conversation</Typography>
-              <Box sx={{ border: `1px solid ${c.line}`, borderRadius: 2, p: 1.5, maxHeight: 360, overflowY: 'auto' }}>
-                {ticket.conversation.filter((m) => m.role !== 'system').map((m) => (
-                  <Typography key={m.id} dir="auto" sx={{ fontSize: 13.5, mb: 0.75, bgcolor: m.role === 'note' ? c.note : 'transparent' }}><b>{m.role}:</b> {m.text}</Typography>
+          <TableContainer sx={{ border: `1px solid ${c.line}`, borderRadius: 2 }}>
+            <Table size="small">
+              <TableHead><TableRow><TableCell>Trainee</TableCell><TableCell>Scenario</TableCell><TableCell align="right">AI</TableCell><TableCell align="right">Manual</TableCell><TableCell align="right">Gap</TableCell><TableCell>Disagreed on</TableCell><TableCell /></TableRow></TableHead>
+              <TableBody>
+                {data.tickets.map((t) => (
+                  <TableRow key={t.ref} hover>
+                    <TableCell>{t.trainee}</TableCell>
+                    <TableCell>{t.title}</TableCell>
+                    <TableCell align="right">{t.aiScore}</TableCell>
+                    <TableCell align="right">{t.manualScore}</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 600, color: t.diff === 0 ? c.green : Math.abs(t.diff) >= 25 ? c.red : c.orange }}>{t.diff > 0 ? `+${t.diff}` : t.diff}</TableCell>
+                    <TableCell>{t.disagreements.map((k) => data.areas.find((a) => a.key === k)?.label ?? k).join(', ') || 'None'}</TableCell>
+                    <TableCell align="right"><Button size="small" component={RouterLink} to={`/admin/ticket/${t.ref}`}>Review</Button></TableCell>
+                  </TableRow>
                 ))}
-              </Box>
-            </Box>
-            <Box>
-              <Typography sx={{ fontWeight: 600, mb: 1 }}>Investigation activity</Typography>
-              <Box sx={{ border: `1px solid ${c.line}`, borderRadius: 2, p: 1.5, maxHeight: 360, overflowY: 'auto' }}>
-                {ticket.activity.length === 0 && <Typography sx={{ fontSize: 13.5, color: c.label }}>Nothing recorded.</Typography>}
-                {ticket.activity.map((a, i) => <Typography key={i} sx={{ fontSize: 13.5, mb: 0.5 }}>{new Date(a.ts).toLocaleTimeString()} <b>{a.type}</b> {a.detail}</Typography>)}
-              </Box>
-            </Box>
-          </Box>
-        )}
-      </DialogContent>
-      <DialogActions><Button onClick={onClose} sx={{ color: c.text }}>Close</Button></DialogActions>
-    </Dialog>
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </>
+      )}
+    </Paper>
+  );
+}
+
+function TicketsPanel() {
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    api.get('/api/admin/tickets').then((d) => setRows(d.tickets)).catch((e) => setError(e.message));
+  }, []);
+  return (
+    <Paper elevation={0} sx={card}>
+      <Typography sx={{ fontWeight: 600, fontSize: 18 }}>All tickets</Typography>
+      <Typography sx={{ color: c.label, fontSize: 14, mb: 2 }}>The latest 150. Open Review to read the full conversation and pin comments for other admins. A live ticket keeps updating while you watch.</Typography>
+      {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+      {!rows ? <LinearProgress /> : rows.length === 0 ? <Typography sx={{ color: c.label }}>No tickets yet.</Typography> : <TicketRows rows={rows} showTrainee />}
+    </Paper>
   );
 }
 
@@ -200,7 +296,7 @@ function TraineesPanel() {
         <TableContainer>
           <Table size="small">
             <TableHead>
-              <TableRow><TableCell>Name</TableCell><TableCell>Username</TableCell><TableCell>Cohort</TableCell><TableCell>Last active</TableCell><TableCell align="right">Tickets</TableCell><TableCell align="right">Avg score</TableCell><TableCell>Access</TableCell><TableCell align="right">Actions</TableCell></TableRow>
+              <TableRow><TableCell>Name</TableCell><TableCell>Username</TableCell><TableCell>Cohort</TableCell><TableCell>Last active</TableCell><TableCell align="right">Tickets</TableCell><TableCell align="right">Avg score</TableCell><TableCell align="right">At once</TableCell><TableCell>Access</TableCell><TableCell align="right">Actions</TableCell></TableRow>
             </TableHead>
             <TableBody>
               {rows.map((t) => (
@@ -211,6 +307,7 @@ function TraineesPanel() {
                   <TableCell>{t.lastActiveAt ? fmtDmyTime(t.lastActiveAt) : 'Never'}</TableCell>
                   <TableCell align="right">{t.tickets}</TableCell>
                   <TableCell align="right">{t.avgScore ?? '—'}</TableCell>
+                  <TableCell align="right">{t.level ?? 1}</TableCell>
                   <TableCell>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                       <Switch size="small" color="success" checked={t.status === 'active'} slotProps={{ input: { 'aria-label': `Access for ${t.displayName}` } }} onChange={(e) => toggle(t, e.target.checked)} />
@@ -397,8 +494,12 @@ function UsagePanel() {
 export default function Admin({ user, onSignedOut }) {
   const [tab, setTab] = useState('trainees');
   const [generatedPassword, setGeneratedPassword] = useState(false);
+  const [aiWarnings, setAiWarnings] = useState([]);
   useEffect(() => {
-    api.get('/api/admin/status').then((d) => setGeneratedPassword(d.generatedPasswordInUse)).catch(() => {});
+    api.get('/api/admin/status').then((d) => {
+      setGeneratedPassword(d.generatedPasswordInUse);
+      setAiWarnings(d.aiWarnings ?? []);
+    }).catch(() => {});
   }, [tab]);
   const signOut = async () => {
     await api.post('/api/auth/logout').catch(() => {});
@@ -421,13 +522,18 @@ export default function Admin({ user, onSignedOut }) {
             You are using the generated first password. Change it, which also deletes the file that holds it.
           </Alert>
         )}
+        {aiWarnings.map((w) => <Alert key={w} severity="error" sx={{ mb: 2 }}>{w}</Alert>)}
         <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" scrollButtons="auto" sx={{ mb: 2 }}>
           <Tab value="trainees" label="Trainees" />
+          <Tab value="tickets" label="Tickets" />
+          <Tab value="calibration" label="Calibration" />
           <Tab value="values" label="Training values" />
           <Tab value="usage" label="AI usage" />
           <Tab value="admins" label="Admins" />
         </Tabs>
         {tab === 'trainees' && <TraineesPanel />}
+        {tab === 'tickets' && <TicketsPanel />}
+        {tab === 'calibration' && <CalibrationPanel />}
         {tab === 'values' && <ValuesPanel />}
         {tab === 'usage' && <UsagePanel />}
         {tab === 'admins' && <AdminsPanel user={user} />}

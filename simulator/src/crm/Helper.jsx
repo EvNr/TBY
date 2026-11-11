@@ -242,6 +242,7 @@ export default function Helper({ ticket, onTicket, externalForm, onExternalFormH
         </Paper>
       )}
       <Button
+        data-tour="helper"
         startIcon={<BoltOutlined sx={{ color: '#F5821F' }} />}
         onClick={() => {
           if (!open) logActivity(ticket.id, 'helper_open', '');

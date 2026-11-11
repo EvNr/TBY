@@ -23,6 +23,7 @@ import CircularProgress from '@mui/material/CircularProgress';
 import Collapse from '@mui/material/Collapse';
 import IconButton from '@mui/material/IconButton';
 import SearchOutlined from '@mui/icons-material/SearchOutlined';
+import { KB_TOUR, TourHost } from '../tour.jsx';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import ChevronRight from '@mui/icons-material/ChevronRight';
 import LinkOutlined from '@mui/icons-material/LinkOutlined';
@@ -47,6 +48,91 @@ const STRINGS = {
     banner: 'نسخة تدريبية. الرسوم وعدد الأيام والمدد في هذا الدليل غير حقيقية وللتدريب فقط.', heading: 'الدفع لاحقًا، المملكة العربية السعودية', notFound: 'التصنيف غير موجود.', sep: '<',
   },
 };
+const ASK = {
+  en: {
+    open: 'Ask the Knowledge Hub', placeholder: 'Ask a question in your own words, for example: how long does a refund to a card take?', ask: 'Ask', asking: 'Finding the answer…',
+    note: 'Answers come only from these articles. The assistant cannot see the customer\'s account, so check the CRM and choose the resolution yourself.', sources: 'Read more:', close: 'Close',
+  },
+  ar: {
+    open: 'اسأل مركز المعرفة', placeholder: 'اكتب سؤالك بكلماتك، مثلًا: كم يستغرق وصول المبلغ المسترد إلى البطاقة؟', ask: 'اسأل', asking: 'جارٍ البحث عن الإجابة…',
+    note: 'الإجابات من هذه المقالات فقط. المساعد لا يرى حساب العميل، لذا تحقق في النظام واختر الحل بنفسك.', sources: 'اقرأ المزيد:', close: 'إغلاق',
+  },
+};
+
+// Ask the Knowledge Hub: a short AI answer from the articles, with links to them.
+function AskKb() {
+  const lang = useContext(LangContext);
+  const s = ASK[lang];
+  const nav = useNavigate();
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [answer, setAnswer] = useState(null);
+  const [error, setError] = useState('');
+  async function ask(e) {
+    e?.preventDefault();
+    if (!q.trim() || busy) return;
+    setBusy(true);
+    setError('');
+    setAnswer(null);
+    try {
+      setAnswer(await api.post('/api/kb/ask', { q: q.trim(), lang }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!open) {
+    return (
+      <Box sx={{ textAlign: 'center', mt: 1.25 }}>
+        <Button data-tour="kb-ask" onClick={() => setOpen(true)} sx={{ color: '#000', bgcolor: '#fff', borderRadius: 5, px: 2, boxShadow: '0 1px 3px rgba(0,0,0,.2)', '&:hover': { bgcolor: '#F6F6F6' } }}>
+          ✦ {s.open}
+        </Button>
+      </Box>
+    );
+  }
+  return (
+    <Paper data-tour="kb-ask" elevation={3} component="form" onSubmit={ask} sx={{ mt: 1.25, p: 1.75, borderRadius: 3, textAlign: 'start' }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
+        <Typography sx={{ fontWeight: 700, fontSize: 15, flex: 1 }}>✦ {s.open}</Typography>
+        <Button size="small" onClick={() => setOpen(false)} sx={{ color: '#555' }}>{s.close}</Button>
+      </Box>
+      <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-end' }}>
+        <InputBase
+          multiline
+          minRows={2}
+          maxRows={5}
+          autoFocus
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) ask(e); }}
+          placeholder={s.placeholder}
+          inputProps={{ maxLength: 400, 'aria-label': s.open, dir: 'auto' }}
+          sx={{ flex: 1, fontSize: 14.5, border: '1px solid #DDD', borderRadius: 2, px: 1.25, py: 0.75 }}
+        />
+        <Button type="submit" variant="contained" disabled={busy || !q.trim()} sx={{ bgcolor: '#000', '&:hover': { bgcolor: '#333' } }}>{s.ask}</Button>
+      </Box>
+      <Typography sx={{ fontSize: 12.5, color: '#666', mt: 0.75 }}>{s.note}</Typography>
+      {busy && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1.5 }}><CircularProgress size={16} /><Typography sx={{ fontSize: 14 }}>{s.asking}</Typography></Box>}
+      {error && <Alert severity="error" sx={{ mt: 1.5 }}>{error}</Alert>}
+      {answer && (
+        <Box sx={{ mt: 1.5, p: 1.5, bgcolor: '#F7F7F9', borderRadius: 2 }}>
+          <Typography dir="auto" sx={{ fontSize: 14.5, whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>{answer.answer}</Typography>
+          {answer.sources.length > 0 && (
+            <Box sx={{ mt: 1 }}>
+              <Typography sx={{ fontSize: 13, color: '#666' }}>{s.sources}</Typography>
+              {answer.sources.map((a) => (
+                <Link key={a.slug} component="button" type="button" onClick={() => nav(`/kb/article/${a.slug}`)} sx={{ display: 'block', fontSize: 14, textAlign: 'start' }}>{a.title}</Link>
+              ))}
+            </Box>
+          )}
+        </Box>
+      )}
+    </Paper>
+  );
+}
+
 const LangContext = createContext('en');
 const useStrings = () => STRINGS[useContext(LangContext)];
 
@@ -184,7 +270,7 @@ function Header({ onSignOut, onLang }) {
           <Box component="img" src="/brand/tabby-logo.png" alt="Tabby Logo" sx={{ height: 35, width: 'auto' }} />
         </Link>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, fontSize: 14 }}>
-          <Button onClick={(e) => setLangMenu(e.currentTarget)} aria-label="Change language" sx={{ color: '#000', fontWeight: 400, p: 0, minWidth: 0, gap: 0.5 }}>
+          <Button data-tour="kb-lang" onClick={(e) => setLangMenu(e.currentTarget)} aria-label="Change language" sx={{ color: '#000', fontWeight: 400, p: 0, minWidth: 0, gap: 0.5 }}>
             <LanguageOutlined sx={{ fontSize: 17 }} /> {t.current}
           </Button>
           <Menu anchorEl={langMenu} open={Boolean(langMenu)} onClose={() => setLangMenu(null)}>
@@ -196,7 +282,7 @@ function Header({ onSignOut, onLang }) {
       </Box>
       <Typography component="div" sx={{ textAlign: 'center', fontWeight: 700, fontSize: { xs: 26, md: 34 }, mt: 1, mb: 2 }}>Tabby Knowledge Hub</Typography>
       <Box ref={box} sx={{ maxWidth: 620, mx: 'auto', position: 'relative' }}>
-        <Box component="form" onSubmit={run} sx={{ display: 'flex', alignItems: 'center', bgcolor: '#fff', borderRadius: 7, boxShadow: '0 2px 4px rgba(0,0,0,.25)', height: 52, overflow: 'hidden' }}>
+        <Box component="form" data-tour="kb-search" onSubmit={run} sx={{ display: 'flex', alignItems: 'center', bgcolor: '#fff', borderRadius: 7, boxShadow: '0 2px 4px rgba(0,0,0,.25)', height: 52, overflow: 'hidden' }}>
           <Box component="img" src="/brand/tabby-mascot.svg" alt="" sx={{ height: '100%', width: 'auto', display: 'block', flex: 'none' }} />
           <InputBase value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask me anything!" sx={{ flex: 1, px: 1.5, fontSize: 15 }} slotProps={{ input: { 'aria-label': 'Ask me anything', dir: 'auto' } }} />
           <IconButton type="submit" aria-label="Search" sx={{ mr: 1 }}><SearchOutlined /></IconButton>
@@ -220,6 +306,7 @@ function Header({ onSignOut, onLang }) {
             ))}
           </Paper>
         )}
+        <AskKb />
       </Box>
     </Box>
   );
@@ -406,7 +493,7 @@ function HomePage({ tree }) {
     <Box sx={{ maxWidth: 1100, mx: 'auto', p: 3.5 }}>
       <TrainingBanner />
       <Typography sx={{ fontWeight: 700, fontSize: 20, mb: 2 }}>{t.heading}</Typography>
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 2 }}>
+      <Box data-tour="kb-categories" sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 2 }}>
         {tree.categories.map((cat) => (
           <Box key={cat.slug} sx={{ border: '1px solid #DDD', borderRadius: 3, p: 2.25 }}>
             <Link component={RouterLink} to={`/kb/category/${cat.slug}`} underline="hover" sx={{ color: '#000', fontWeight: 700, fontSize: 16 }}>{cat.title}</Link>
@@ -448,6 +535,8 @@ export default function Kb({ onSignedOut }) {
         <Route path="article/:slug" element={<ArticlePage tree={tree} />} />
         <Route path="*" element={<Navigate to="/kb" replace />} />
       </Routes>
+      <TourHost page="kb" steps={KB_TOUR} ready={Boolean(tree)} />
+
     </Box>
     </LangContext.Provider>
   );

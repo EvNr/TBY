@@ -90,6 +90,64 @@ export const TRAINING = {
     maxMessageChars: 2000,
     maxExtensionRequestDays: 60,
     maxWalletTopUpSar: 500,
+    // Questions a trainee may ask the Knowledge Hub assistant on one ticket.
+    maxKbQuestionsPerTicket: 15,
+  },
+
+  // How tickets reach a trainee. Trainees do not pick tickets: they arrive one at a time, like a
+  // real queue, and how many run at once follows how well the trainee is doing.
+  assignment: {
+    enabled: true,
+    // Tickets at the same time, by level. Every trainee starts on the first level.
+    levels: [1, 2, 3],
+    // Graded scores at or above this, this many times in a row, move the trainee up one level.
+    levelUpScore: 80,
+    levelUpStreak: 2,
+    // A graded score below this sends the trainee back to the first level.
+    levelDownScore: 60,
+    // Seconds between two new tickets while the trainee is working, picked at random in this range.
+    arrivalGapSec: [90, 240],
+    // Seconds before the next ticket after the trainee finishes one and has a free slot.
+    afterFinishGapSec: [20, 75],
+    // Struggling right now: no new ticket while a customer has waited this long for a reply.
+    holdWhileWaitingSec: 150,
+  },
+
+  // Messages the CRM sends on the agent's behalf in chat tickets. They count as agent messages, so
+  // the customer-waiting timer stops until the customer writes again.
+  automation: {
+    enabled: true,
+    // Sent as soon as a new chat ticket is assigned. Not on a handover, where it was already sent.
+    // {agent} is the trainee's first name.
+    greeting: {
+      en: 'Hello, my name is {agent}, I will be helping you today.',
+      ar: 'مرحبًا، معك {agent}، وسأكون في خدمتك اليوم.',
+    },
+    // Sent once per ticket, this many seconds after it was assigned, only if the trainee has not
+    // written to the customer by then.
+    followUpAfterSec: 180,
+    followUp: {
+      en: 'Thank you for waiting, I am still working on your request and I will be back shortly.',
+      ar: 'شكرًا لانتظارك، ما زلت أعمل على طلبك وسأعود إليك قريبًا.',
+    },
+  },
+
+  // Some finished tickets come back: the customer writes again and the ticket opens for another
+  // trainee, with the whole history. Only for these articles and scenarios.
+  handover: {
+    enabled: true,
+    // Chance that an eligible finished ticket comes back.
+    chance: 0.35,
+    // KB articles whose scenarios can come back: refunds and blocked accounts.
+    articles: ['bnpl-refunds', 'pay-later-unauthorized-orders'],
+    // Other scenarios about a blocked account.
+    scenarios: ['rej-terminal', 'rej-not-showing'],
+    // Only tickets finished with one of these stages come back.
+    stages: ['RE', 'CL'],
+    // Seconds after the first ticket was finished before the customer can write again.
+    delaySec: [180, 900],
+    // Only trainees active within this many hours can receive a handover.
+    activeWithinHours: 12,
   },
 };
 
@@ -123,6 +181,11 @@ export function listTrainingValues() {
     ['Disputes', 'Dispute team follow-up after in-app dispute', `within ${t.disputes.followUpDays} days`],
     ['Disputes', 'Reply after agent escalation', `within ${t.disputes.escalatedReplyHours} hours`],
     ['Disputes', 'Extend for the customer if due within', `${t.disputes.closeDueDateDays} days`],
+    ['Simulator', 'Tickets at the same time, by level', t.assignment.levels.join(', ')],
+    ['Simulator', 'Level up', `${t.assignment.levelUpStreak} scores of ${t.assignment.levelUpScore} or more in a row`],
+    ['Simulator', 'Back to level 1', `a score below ${t.assignment.levelDownScore}`],
+    ['Simulator', 'Time between new tickets', `${t.assignment.arrivalGapSec[0]}-${t.assignment.arrivalGapSec[1]} seconds`],
+    ['Simulator', 'Handover chance (refund and blocked scenarios)', `${Math.round(t.handover.chance * 100)}%`],
   ];
   return rows.map(([area, label, value]) => ({ area, label, value }));
 }

@@ -15,6 +15,7 @@ import Login from './pages/Login.jsx';
 import Crm from './pages/Crm.jsx';
 import Kb from './pages/Kb.jsx';
 import Admin from './pages/Admin.jsx';
+import Review from './pages/Review.jsx';
 
 function App() {
   const [user, setUser] = useState(undefined);
@@ -33,7 +34,11 @@ function App() {
       <Route path="/login" element={user ? <AfterSignIn user={user} /> : <Login onSignedIn={setUser} />} />
       <Route path="/kb/*" element={<Guard user={user}><Kb user={user} onSignedOut={() => setUser(null)} /></Guard>} />
       <Route path="/admin" element={<Guard user={user} role="admin"><Admin user={user} onSignedOut={() => setUser(null)} /></Guard>} />
-      <Route path="/" element={<Guard user={user}><Crm user={user} onSignedOut={() => setUser(null)} /></Guard>} />
+      <Route path="/admin/ticket/:ref" element={<Guard user={user} role="admin"><Review /></Guard>} />
+      {/* Each ticket has its own link, /ticket/<its unique id>. One element for both, so switching tickets does not reload the CRM. */}
+      {['/', '/ticket/:ref'].map((path) => (
+        <Route key={path} path={path} element={<Guard user={user}><Crm user={user} onSignedOut={() => setUser(null)} /></Guard>} />
+      ))}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

@@ -24,7 +24,16 @@ const feeRows = T.extension.feeTable.map((r) => [
   ...r.fees.map((f) => `${f}`),
 ]);
 
+
+// Values the CRM guide quotes, from the config and the CRM itself.
+const MAX_AT_ONCE = T.assignment.levels[T.assignment.levels.length - 1];
+const FOLLOW_UP_MIN = Math.round(T.automation.followUpAfterSec / 60);
+// The CRM waiting timer turns orange and then red at these minutes. See TicketTimer in src/pages/Crm.jsx.
+const TIMER_ORANGE = 2;
+const TIMER_RED = 4;
+
 export const CATEGORIES = [
+  { slug: 'getting-started', title: 'Getting Started', crumbs: ['Training'] },
   { slug: 'buy-now-pay-later', title: 'Installments', crumbs: ['B2C', 'Products'] },
   { slug: 'rejections', title: 'Rejections', crumbs: ['B2C', 'Products', 'Installments'] },
   { slug: 'repayment-management', title: 'Repayment Management', crumbs: ['B2C', 'Products', 'Installments'] },
@@ -33,6 +42,88 @@ export const CATEGORIES = [
 ];
 
 export const ARTICLES = [
+  {
+    slug: 'how-to-use-the-crm',
+    category: 'getting-started',
+    title: 'How to Use the CRM',
+    description: 'Where everything is in the CRM: tickets, statuses, the conversation, the customer tabs, Events, Helper and the Knowledge Hub, and a simple order for handling a case.',
+    related: ['installments-product-overview', 'payment-management', 'bnpl-refunds'],
+    blocks: [
+      {
+        t: 'usewhen',
+        title: 'Use this when:',
+        items: ['You are new to the CRM.', 'You cannot find where to check something.', 'You are not sure how to finish a ticket.'],
+      },
+      h('How tickets reach you'),
+      p(`You do not pick tickets. They are assigned to you automatically, a few minutes apart. You start with one customer at a time, and you can handle up to **${MAX_AT_ONCE} at once** as your handling improves.`),
+      ul(
+        'Each tab at the top is one customer. A red dot means a message you have not read yet.',
+        'The bell shows how many tabs have unread messages. Click it to jump to the next one.',
+        'Each ticket has its own link, so you can always come back to it.',
+      ),
+      h('The ticket bar'),
+      table(
+        ['Control', 'What it does'],
+        [
+          ['Ticket type', 'Open session chat, or Email ticket.'],
+          ['Status', 'The current stage of the ticket. Use the arrow next to it to change it.'],
+          ['Waiting timer', `Shows only while the customer waits for your reply, counting from their first unanswered message. It turns orange after ${TIMER_ORANGE} minutes and red after ${TIMER_RED}, and disappears when you reply.`],
+        ],
+      ),
+      h('Ticket statuses'),
+      table(
+        ['Status', 'When to use it'],
+        [
+          ['Opened', 'You are working on the ticket.'],
+          ['Pending', 'You are waiting for the customer, for example for a document. The ticket stays with you.'],
+          ['Hold', 'You are waiting on something internal. The ticket stays with you.'],
+          ['Escalated', 'You escalated the case to another team through Helper. This finishes the ticket.'],
+          ['Resolved', 'The customer has a complete answer. This finishes the ticket.'],
+          ['Closed', 'Nothing more is needed. This finishes the ticket.'],
+        ],
+      ),
+      warn('Resolved, Closed and Escalated finish the ticket and close the conversation. Finish only when the customer is fully handled.'),
+      h('The conversation'),
+      ul(
+        '**Chat** sends a message the customer sees. **Note** adds an internal note, in yellow, that the customer never sees.',
+        'Email customers do not write back here, so answer everything in one complete email.',
+        'Grey lines are system events. Hide them with the filter button.',
+      ),
+      info(`When a chat is assigned to you, the CRM greets the customer in your name. If you have not written within ${FOLLOW_UP_MIN} minutes, it sends one message saying you are still working on the request. These messages do not answer the customer, so reply yourself as soon as you can.`),
+      h3('Handovers'),
+      p('If a customer comes back after another agent resolved their ticket, it can open with you as a handover. The earlier conversation, the internal notes and a short summary are at the top. Read them first, and do not ask the customer again for what they already gave.'),
+      h('Investigate before you answer'),
+      table(
+        ['Tab', 'What you find there'],
+        [
+          ['Ticket', 'The pipeline, the status, escalation fields, and the customer and agent linked to the ticket.'],
+          ['Details', 'Ticket details and the customer\'s previous tickets.'],
+          ['Products', 'Every order with its plan and status. Click an order to open it in its own tab, with installments, receipt and merchant details.'],
+          ['Events', 'Everything that happened on the account, newest first: payments, refunds, rejections, extensions, disputes and messages. Filter by category or date, or search. Click an event for its details.'],
+          ['Personal information', 'Profile, ID, saved cards, wallet, and any restrictions on the account, such as a block.'],
+        ],
+      ),
+      p('Check the account before you give a reason, an amount or a date. What the customer says is where you start, not the answer.'),
+      h('Helper'),
+      p('The Helper button opens the procedures: extend a due date, create a payment link, create a virtual IBAN, top up the wallet, block or unblock an account, create a fraud case, escalate to the Disputes or Escalations team, and report a technical issue. Every procedure is recorded on the ticket.'),
+      h('Knowledge Hub'),
+      ul(
+        'Search by keyword, or browse by topic. Every article is in English and Arabic.',
+        '**Ask the Knowledge Hub** answers a question in plain words from the articles, with links to them. It cannot see the customer\'s account, so you still check the CRM and choose the resolution yourself.',
+      ),
+      h('A simple order for every case'),
+      ol(
+        'Read the customer\'s message. On a handover, read the earlier conversation and notes too.',
+        'Greet the customer and show you understood the issue.',
+        'Investigate in the tabs: Products, Events and Personal information.',
+        'Check the article for the rule, fee or time frame.',
+        'Give a clear answer or run the procedure, and set expectations.',
+        'Add an internal note if the next agent will need context.',
+        'Set the right status.',
+      ),
+    ],
+  },
+
   {
     slug: 'installments-product-overview',
     category: 'buy-now-pay-later',

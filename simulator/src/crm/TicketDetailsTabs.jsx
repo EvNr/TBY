@@ -100,8 +100,8 @@ export function TicketTab({ ticket, user, onPickStage }) {
           <Kv label="Regulatory escalation stage"><Dash /></Kv>
         </Section>
         <Section title="System properties" collapsible>
-          <Kv label="Object ID">OBJ-{String(ticket.id).padStart(6, '0')}</Kv>
-          <Kv label="Reference ID">TRN-{String(ticket.id).padStart(6, '0')}</Kv>
+          <Kv label="Object ID">{ticket.ref ?? `OBJ-${String(ticket.id).padStart(6, '0')}`}</Kv>
+          <Kv label="Reference ID">{ticket.referenceId ?? `TRN-${String(ticket.id).padStart(6, '0')}`}</Kv>
           <Kv label="Owner"><Box component="span" sx={{ color: c.blue }}>{user.username}</Box></Kv>
           <Kv label="Created At">{fmtDmyTime(ticket.openedAt)}</Kv>
           <Kv label="Updated At">{fmtDmyTime(ticket.updatedAt)}</Kv>
@@ -253,7 +253,7 @@ function PurchaseCard({ p, onOpen }) {
         </Box>
       </Box>
       <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
-        <Box><Amount value={paid} bold /><Typography sx={{ fontSize: 12.5, color: c.label }}>{refunded ? 'Refunded to card' : closed ? 'Fully paid' : 'Paid so far'}</Typography></Box>
+        <Box><Amount value={paid} bold /><Typography sx={{ fontSize: 12.5, color: c.label }}>{refunded ? (p.receipt.refundedWallet && !p.receipt.refundedCard ? 'Refunded to wallet' : p.receipt.refundedWallet ? 'Refunded to card and wallet' : 'Refunded to card') : closed ? 'Fully paid' : 'Paid so far'}</Typography></Box>
         <Box sx={{ textAlign: 'right' }}><Amount value={refunded ? p.receipt.orderTotal : p.receipt.totalAmount} bold /><Typography sx={{ fontSize: 12.5, color: c.label }}>{refunded ? 'Order total' : 'Total amount'}</Typography></Box>
       </Box>
       <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(${p.installments.length}, 1fr)`, gap: 0.4, my: 1 }}>
