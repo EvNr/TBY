@@ -282,7 +282,7 @@ export async function gradeTurn({ staticSystem, user, schema, mock }) {
       fallbacks: 'default',
       system: [{ type: 'text', text: staticSystem, cache_control: { type: 'ephemeral' } }],
       messages: [{ role: 'user', content: user }],
-      output_config: { effort: graderEffort(), format: { type: 'json_schema', schema } },
+      output_config: { effort: graderEffort()},
     });
     const response = await stream.finalMessage();
     // Price what actually served the request, which can be a fallback model.
