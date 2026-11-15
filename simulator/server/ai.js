@@ -289,7 +289,11 @@ export async function gradeTurn({ staticSystem, user, schema, mock }) {
     await settle(model, response.model ?? model, 'grader', estimate, response.usage);
     if (response.stop_reason === 'refusal') throw new AiError('The grader declined this conversation. Please tell your trainer.', 'refusal');
     if (response.stop_reason === 'max_tokens') throw new AiError('The evaluation was cut off. Please retry.', 'truncated');
-    return JSON.parse(finalText(response));
+
+    const rawText = finalText(response);
+    const jsonMatch = rawText.match(/```(?:json)?\s*([\s\S]*?)\s*```/) || [null, rawText];
+    const cleanText = (jsonMatch[1] || jsonMatch[0]).trim();
+    return JSON.parse(cleanText);
   } catch (err) {
     if (err instanceof SyntaxError) throw new AiError('The evaluation could not be read. Please retry.', 'parse');
     if (err instanceof AiError) throw err;
