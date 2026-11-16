@@ -35,7 +35,14 @@ export const api = {
   post: (url, body = {}) => request('POST', url, body),
 };
 
+// While a tour runs it opens tabs by itself, which must not reach the grader as investigation.
+let activityPaused = false;
+export function setActivityPaused(paused) {
+  activityPaused = Boolean(paused);
+}
+
 // Activity logging must never interrupt the trainee, so failures are ignored.
 export function logActivity(ticketId, type, detail) {
+  if (activityPaused) return;
   api.post(`/api/tickets/${ticketId}/activity`, { type, detail }).catch(() => {});
 }

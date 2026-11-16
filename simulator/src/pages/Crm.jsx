@@ -27,7 +27,7 @@ import SyncOutlined from '@mui/icons-material/SyncOutlined';
 import CloseOutlined from '@mui/icons-material/CloseOutlined';
 import ConfirmationNumberOutlined from '@mui/icons-material/ConfirmationNumberOutlined';
 import { c } from '../theme.js';
-import { api, logActivity } from '../api.js';
+import { api, logActivity, setActivityPaused } from '../api.js';
 import { fmtClock, fmtDmyTime, useNow } from '../crm/common.jsx';
 import ChatPanel from '../crm/ChatPanel.jsx';
 import EventsPanel from '../crm/EventsPanel.jsx';
@@ -45,7 +45,7 @@ function waitingSince(ticket) {
   if (ticket.status !== 'open') return null;
   const chat = ticket.conversation.filter((m) => m.role === 'customer' || m.role === 'agent');
   let i = chat.length;
-  while (i > 0 && chat[i - 1].role === 'customer') i -= 1;
+  while (i > 0 && chat[i - 1].role === 'customer' && !chat[i - 1].prior) i -= 1;
   return chat[i] ? Date.parse(chat[i].ts) : null;
 }
 
@@ -334,6 +334,17 @@ export default function Crm({ user, onSignedOut }) {
   // While the CRM tour runs before any ticket has arrived, a practice ticket fills the screen.
   const [tourRunning, setTourRunning] = useState(false);
   const [practice, setPractice] = useState(null);
+  const [tourStart, setTourStart] = useState(0);
+  const [tourFirst, setTourFirst] = useState(false);
+  const onTourRunning = useCallback((running, first) => {
+    setTourRunning(running);
+    setTourFirst(Boolean(running && first));
+  }, []);
+  // The first run just ended: drop the "take the tour" screen and look for the first ticket now.
+  const onFirstRunDone = useCallback(() => {
+    setNotice(null);
+    pollSoon.current();
+  }, []);
   const isAdmin = user.role === 'admin';
   const seen = useRef({});
   const finishedRefs = useRef(new Set());
@@ -362,10 +373,20 @@ export default function Crm({ user, onSignedOut }) {
   useEffect(() => {
     let stopped = false;
     let timer;
+    let inFlight = false;
+    let again = false;
     // Each poll is a billed function call when hosted. Poll fast only while waiting on something.
     const tick = async () => {
+      inFlight = true;
       const data = await refresh().catch(() => null);
+      inFlight = false;
       if (stopped) return;
+      clearTimeout(timer);
+      if (again) {
+        again = false;
+        timer = setTimeout(tick, 300);
+        return;
+      }
       const waiting = data?.incoming || data?.tickets?.some((t) => t.customerTyping || t.status === 'grading');
       // A customer who is away can come back any moment, so check a little more often. A trainee
       // with no ticket is waiting for the next one, which also arrives on a poll.
@@ -374,6 +395,10 @@ export default function Crm({ user, onSignedOut }) {
     };
     pollSoon.current = () => {
       if (stopped) return;
+      if (inFlight) {
+        again = true;
+        return;
+      }
       clearTimeout(timer);
       timer = setTimeout(tick, 1500);
     };
@@ -399,7 +424,12 @@ export default function Crm({ user, onSignedOut }) {
   useEffect(() => {
     if (tourRunning && !practice) api.get('/api/tour/crm/practice').then((d) => setPractice(d.ticket)).catch(() => {});
   }, [tourRunning, practice]);
-  const practiceMode = Boolean(tourRunning && practice && tickets && tickets.length === 0);
+  // The mandatory first run always shows the practice ticket (no real customer arrives during it). A
+  // later, optional run uses the practice ticket only while no real customer is waiting.
+  const practiceMode = Boolean(tourRunning && practice && tickets && (tourFirst || tickets.length === 0));
+  useEffect(() => {
+    setActivityPaused(tourRunning);
+  }, [tourRunning]);
 
   // The server files KB reads and searches under the ticket currently in front.
   useEffect(() => {
@@ -560,7 +590,7 @@ export default function Crm({ user, onSignedOut }) {
 
       {tickets === null ? (
         <Box sx={{ flex: 1, display: 'grid', placeItems: 'center' }}><CircularProgress /></Box>
-      ) : practiceMode ? (
+      ) : practiceMode && tickets.length === 0 ? (
         <TicketView ticket={practice} user={user} visible reasons={reasons} onTicket={() => {}} onPickStage={() => {}} onError={() => {}} />
       ) : tickets.length === 0 && autoAssigned ? (
         <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', p: 2 }}>
@@ -569,7 +599,14 @@ export default function Crm({ user, onSignedOut }) {
               <>
                 <ConfirmationNumberOutlined sx={{ fontSize: 44, color: c.label }} />
                 <Typography sx={{ fontWeight: 600, fontSize: 20, mt: 1 }}>Take the short tour first</Typography>
-                <Typography sx={{ color: c.label, fontSize: 14.5, mt: 0.5 }}>Your first customer is assigned when the CRM tour is finished.</Typography>
+                <Typography sx={{ color: c.label, fontSize: 14.5, mt: 0.5, mb: 2 }}>Your first customer is assigned when the CRM tour is finished.</Typography>
+                <Button variant="contained" onClick={() => setTourStart((n) => n + 1)} sx={{ bgcolor: c.dark, px: 3, borderRadius: 2.5, '&:hover': { bgcolor: '#000' } }}>Start the tour</Button>
+              </>
+            ) : notice === 'quota_done' ? (
+              <>
+                <ConfirmationNumberOutlined sx={{ fontSize: 44, color: c.label }} />
+                <Typography sx={{ fontWeight: 600, fontSize: 20, mt: 1 }}>All your tickets are done</Typography>
+                <Typography sx={{ color: c.label, fontSize: 14.5, mt: 0.5 }}>You have handled every ticket assigned to you. Thank you. Your trainer will take it from here.</Typography>
               </>
             ) : notice === 'daily_limit' ? (
               <>
@@ -602,9 +639,12 @@ export default function Crm({ user, onSignedOut }) {
           </Box>
         </Box>
       ) : (
-        tickets.map((t) => (
-          <TicketView key={t.id} ticket={t} user={user} visible={t.id === activeId} reasons={reasons} onTicket={onTicket} onPickStage={(stage) => pickStage(t, stage)} onError={setError} />
-        ))
+        <>
+          {practiceMode && <TicketView ticket={practice} user={user} visible reasons={reasons} onTicket={() => {}} onPickStage={() => {}} onError={() => {}} />}
+          {tickets.map((t) => (
+            <TicketView key={t.id} ticket={t} user={user} visible={!practiceMode && t.id === activeId} reasons={reasons} onTicket={onTicket} onPickStage={(stage) => pickStage(t, stage)} onError={setError} />
+          ))}
+        </>
       )}
 
       <Dialog open={Boolean(confirm)} onClose={() => setConfirm(null)} maxWidth="xs" fullWidth>
@@ -620,7 +660,7 @@ export default function Crm({ user, onSignedOut }) {
         </DialogActions>
       </Dialog>
       {isAdmin && <MyResults open={resultsOpen} onClose={() => setResultsOpen(false)} />}
-      <TourHost page="crm" steps={CRM_TOUR} ready={tickets !== null} onRunning={setTourRunning} doneLabel={autoAssigned ? 'Start handling' : 'Done'} />
+      <TourHost page="crm" steps={CRM_TOUR} ready={tickets !== null} onRunning={onTourRunning} onFirstRunDone={onFirstRunDone} doneLabel={autoAssigned ? 'Start handling' : 'Done'} isAdmin={isAdmin} startSignal={tourStart} />
       <Snackbar open={Boolean(error)} autoHideDuration={6000} onClose={() => setError('')} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
         <Alert severity="error" onClose={() => setError('')}>{error}</Alert>
       </Snackbar>

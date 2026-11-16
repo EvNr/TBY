@@ -35,7 +35,7 @@ const durationAr = (d) => d.replace('between', 'بين').replace(' and ', ' و')
 
 
 // Values the CRM guide quotes, from the config and the CRM itself.
-const MAX_AT_ONCE = T.assignment.levels[T.assignment.levels.length - 1];
+const MAX_AT_ONCE = T.assignment.maxAtOnce;
 const FOLLOW_UP_MIN = Math.round(T.automation.followUpAfterSec / 60);
 // The CRM waiting timer turns orange and then red at these minutes. See TicketTimer in src/pages/Crm.jsx.
 const TIMER_ORANGE = 2;
@@ -57,7 +57,7 @@ export const ARTICLES_AR = {
     blocks: [
       usewhen('استخدم هذه المقالة عندما:', 'تكون جديدًا على النظام.', 'لا تعرف أين تتحقق من معلومة ما.', 'لا تعرف كيف تُنهي التذكرة.'),
       h('كيف تصلك التذاكر'),
-      p(`لا تختار التذاكر بنفسك. تُسند إليك تلقائيًا، بفارق دقائق بين كل تذكرة وأخرى. تبدأ بعميل واحد في كل مرة، ويمكنك التعامل مع **${MAX_AT_ONCE} عملاء في نفس الوقت** كحد أقصى كلما تحسن أداؤك.`),
+      p(`لا تختار التذاكر بنفسك. يستمر وصول عملاء جدد وتُسند إليك تلقائيًا بفارق دقائق، حتى **${MAX_AT_ONCE} عملاء في نفس الوقت**. عندما تنهي تذكرة، قد يصلك العميل التالي بعد قليل.`),
       ul(
         'كل تبويب في الأعلى يمثل عميلًا واحدًا. النقطة الحمراء تعني رسالة لم تقرأها بعد.',
         'يعرض الجرس عدد التبويبات التي فيها رسائل غير مقروءة. اضغط عليه للانتقال إلى التالي.',

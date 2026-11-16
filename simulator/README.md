@@ -53,10 +53,14 @@ The admin **AI usage** tab shows spend against the cap.
 
 ## How trainees work
 
-- **Tickets arrive on their own.** Trainees cannot pick a ticket. A trainee starts with 1 ticket at a time, moves to 2 and then 3 after
-  2 scores of 80 or more in a row, and drops back to 1 after a score below 60. New tickets arrive a few minutes apart, never all at once.
-  While a customer has waited 150 seconds or more for a reply, no new ticket arrives, so a struggling trainee can catch up.
-  Admins still take tickets by hand with the + button. All values are under `assignment` in `content/training-config.js`.
+- **Tickets arrive on their own, like a real queue.** Trainees cannot pick a ticket. A new customer arrives a random 45 to 240 seconds
+  after the last one, whatever the trainee's scores, up to 3 open at once, never two together. A customer who arrives while the trainee
+  is full is assigned 3 to 30 seconds after the trainee finishes a ticket. An optional hold (`holdWhileWaitingSec`, off by default)
+  stops new tickets while a customer waits too long. Admins still take tickets by hand with the + button. All values are under
+  `assignment` in `content/training-config.js`.
+- **Ticket limit.** Admins set how many tickets each trainee receives in total, when granting access or later on the Trainees page
+  (for example 10). Handovers count toward it. When all have been received the trainee sees "All your tickets are done". Empty means
+  no limit besides the daily one.
 - **Handovers.** Some resolved or closed refund and blocked-account tickets come back: the customer writes again a few minutes later,
   and the ticket opens for another active trainee (same cohort first) with the whole earlier chat, the internal notes, the account and a
   short summary of the earlier handling. Pending and Hold tickets never leave their trainee. The grader judges only what the new trainee

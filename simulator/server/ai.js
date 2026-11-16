@@ -207,9 +207,13 @@ async function claudeCustomerTurn({ system, messages, mockText }) {
       output_config: { effort: 'low' },
     }, { timeout: 20000, maxRetries: 1 });
     await settle(model, response.model ?? model, 'customer', estimate, response.usage);
-    if (response.stop_reason === 'refusal') return mockText ?? '...';
-    return textOf(response) || (mockText ?? '...');
+    if (response.stop_reason === 'refusal') throw new AiError('The customer could not reply.', 'refusal');
+    const text = textOf(response);
+    if (!text) throw new AiError('The customer could not reply.', 'empty');
+    return text;
   } catch (err) {
+    // A refused or empty reply was already priced by settle, so nothing to refund.
+    if (err instanceof AiError) throw err;
     logFailure('customer call', err);
     // A timed-out call may still be billed, so its estimate stays on the books.
     if (!(err instanceof Anthropic.APIConnectionTimeoutError)) await addUsage(model, 'customer', 0, 0, 0, -estimate);
@@ -266,11 +270,31 @@ export async function assistTurn({ purpose, system, user, mockText }) {
       if (!geminiKeys().length) throw translateError(err);
     }
   }
+  if (!geminiKeys().length) throw new AiError('No answer this time. Try asking another way.', 'empty');
   return geminiTurn({ system, messages: [{ role: 'user', content: user }], purpose });
 }
 
-// One evaluation. Returns the JSON object the schema describes.
-export async function gradeTurn({ staticSystem, user, schema, mock }) {
+// The JSON object in a model reply: the whole reply, a ```json fenced block, or the text from the
+// first "{" to the last "}". Throws SyntaxError when there is none.
+export function parseJsonReply(text) {
+  const raw = String(text ?? '').trim();
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
+  const candidates = [raw, fenced?.[1], raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)].filter((c) => c && c.trim().startsWith('{'));
+  for (const c of candidates) {
+    try {
+      const v = JSON.parse(c);
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+    } catch {
+      /* try the next candidate */
+    }
+  }
+  throw new SyntaxError('No JSON object in the reply.');
+}
+
+// One evaluation. Returns the JSON object the schema describes. The schema is in the grader's system
+// prompt and the result is checked in grader.js, because the API's strict JSON format option was
+// rejected with this request (400), so it is not sent.
+export async function gradeTurn({ staticSystem, user, mock }) {
   if (mockMode()) return mock;
   const model = graderModel();
   const estimate = await reserveBudget(model, 'grader');
@@ -282,20 +306,22 @@ export async function gradeTurn({ staticSystem, user, schema, mock }) {
       fallbacks: 'default',
       system: [{ type: 'text', text: staticSystem, cache_control: { type: 'ephemeral' } }],
       messages: [{ role: 'user', content: user }],
-      output_config: { effort: graderEffort()},
+      output_config: { effort: graderEffort() },
     });
     const response = await stream.finalMessage();
     // Price what actually served the request, which can be a fallback model.
     await settle(model, response.model ?? model, 'grader', estimate, response.usage);
     if (response.stop_reason === 'refusal') throw new AiError('The grader declined this conversation. Please tell your trainer.', 'refusal');
     if (response.stop_reason === 'max_tokens') throw new AiError('The evaluation was cut off. Please retry.', 'truncated');
-
-    const rawText = finalText(response);
-    const jsonMatch = rawText.match(/```(?:json)?\s*([\s\S]*?)\s*```/) || [null, rawText];
-    const cleanText = (jsonMatch[1] || jsonMatch[0]).trim();
-    return JSON.parse(cleanText);
+    const text = finalText(response);
+    try {
+      return parseJsonReply(text);
+    } catch {
+      const bad = new AiError('The evaluation could not be read. Please retry.', 'parse');
+      bad.rawText = text.slice(0, 20000);
+      throw bad;
+    }
   } catch (err) {
-    if (err instanceof SyntaxError) throw new AiError('The evaluation could not be read. Please retry.', 'parse');
     if (err instanceof AiError) throw err;
     logFailure('grader call', err);
     if (!(err instanceof Anthropic.APIConnectionTimeoutError)) await addUsage(model, 'grader', 0, 0, 0, -estimate);

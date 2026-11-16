@@ -235,18 +235,20 @@ export function requireAuth(role) {
 }
 
 // ── Admin operations ──────────────────────────────────────────────────────────
-export async function createTrainee(displayName, cohort, actor) {
+// quota: how many tickets the trainee receives in total, or null for no limit besides the daily one.
+export async function createTrainee(displayName, cohort, actor, quota = null) {
   const name = String(displayName).trim().slice(0, 80);
   const code = generateAccessCode();
   const hash = await hashSecret(normalizeCode(code));
   const username = await usernameFor(name);
   const row = await db.get(
-    'INSERT INTO users (username, display_name, role, secret_hash, cohort, created_at) VALUES (?,?,?,?,?,?) RETURNING id',
+    'INSERT INTO users (username, display_name, role, secret_hash, cohort, ticket_quota, created_at) VALUES (?,?,?,?,?,?,?) RETURNING id',
     username,
     name,
     'trainee',
     hash,
     String(cohort || '').trim().slice(0, 60),
+    quota,
     nowIso(),
   );
   await audit(actor, 'grant_access', username);

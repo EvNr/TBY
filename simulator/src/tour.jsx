@@ -1,7 +1,8 @@
 // tour.jsx: the guided tours of the CRM and the Knowledge Hub.
 // The CRM tour runs before handling begins: no ticket arrives until it is finished, and a practice
-// ticket fills the screen meanwhile. At the end the trainee can run it once more. On a later sign-in
-// they are asked once whether to see it again, and after that it is never offered.
+// ticket fills the screen meanwhile. The first run cannot be skipped. At the end the trainee can run
+// it once more, and that run can be skipped. On a later sign-in they are asked once whether to see it
+// again, and after that it is never offered.
 // An admin can preview a tour by adding ?tour=1 to the URL.
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Box from '@mui/material/Box';
@@ -43,8 +44,9 @@ function cardPosition(rect) {
   return { width, left, top: Math.max(16, Math.min(rect.top + 16, vh - 240)) };
 }
 
-// onRepeat, when given, offers "Run the tour once more" on the last step.
-export function Tour({ steps, onClose, onRepeat, doneLabel = 'Done' }) {
+// onRepeat, when given, offers "Run the tour once more" on the last step. canSkip false hides
+// "Skip tour" and ignores Escape, so the steps must be walked to the end.
+export function Tour({ steps, onClose, onRepeat, doneLabel = 'Done', canSkip = true }) {
   const [i, setI] = useState(0);
   const [rect, setRect] = useState(null);
   const step = steps[i];
@@ -78,13 +80,13 @@ export function Tour({ steps, onClose, onRepeat, doneLabel = 'Done' }) {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && canSkip) onClose();
       if (e.key === 'ArrowRight') setI((n) => Math.min(n + 1, steps.length - 1));
       if (e.key === 'ArrowLeft') setI((n) => Math.max(n - 1, 0));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, steps.length]);
+  }, [onClose, steps.length, canSkip]);
 
   if (!step) return null;
   const pos = cardPosition(rect);
@@ -105,7 +107,7 @@ export function Tour({ steps, onClose, onRepeat, doneLabel = 'Done' }) {
         <Typography sx={{ fontWeight: 600, fontSize: 16.5, mb: 0.75 }}>{step.title}</Typography>
         <Typography sx={{ fontSize: 14.5, lineHeight: 1.5, whiteSpace: 'pre-line' }}>{step.body}</Typography>
         <Box sx={{ display: 'flex', alignItems: 'center', mt: 2, gap: 1, flexWrap: 'wrap' }}>
-          {!last && <Button onClick={onClose} sx={{ color: '#666', px: 1, minWidth: 0 }}>Skip tour</Button>}
+          {!last && canSkip && <Button onClick={onClose} sx={{ color: '#666', px: 1, minWidth: 0 }}>Skip tour</Button>}
           {last && onRepeat && (
             <Button onClick={() => { setI(0); onRepeat(); }} sx={{ color: DARK, px: 1, minWidth: 0 }}>Run it once more</Button>
           )}
@@ -120,63 +122,109 @@ export function Tour({ steps, onClose, onRepeat, doneLabel = 'Done' }) {
   );
 }
 
-// Runs the tour for a page once `ready` is true, as the server allows. onRunning reports whether
-// the tour is on screen, so the CRM can show the practice ticket under it.
-export function TourHost({ page, steps, ready, onRunning, doneLabel }) {
+// Runs the tour for a page once `ready` is true, as the server allows (see /api/tour in
+// server/app.js). onRunning reports whether the tour is on screen, so the CRM shows the practice
+// ticket under it. Bumping startSignal starts the mandatory first run by hand, for when it did not
+// start on its own. ?tour=1 previews a tour, for admins only, and records nothing.
+// onRunning(running, firstRun) also says whether this is the mandatory first run. onFirstRunDone runs
+// when it ends, so the CRM can drop its "take the tour" screen at once.
+export function TourHost({ page, steps, ready, onRunning, onFirstRunDone, doneLabel, isAdmin = false, startSignal = 0 }) {
   const [mode, setMode] = useState(null);
   const [running, setRunning] = useState(false);
   const [offer, setOffer] = useState(false);
   const [repeatable, setRepeatable] = useState(false);
+  // The first run must be walked through. A repeat, or the run offered on a later sign-in, can be skipped.
+  const [skippable, setSkippable] = useState(true);
+  const firstRun = useRef(false);
+  const [firstActive, setFirstActive] = useState(false);
+  const firstDone = useRef(false);
   const started = useRef(false);
 
+  // Retried a few times, so one failed request does not leave the trainee without their tour.
   useEffect(() => {
-    api.get(`/api/tour/${page}`).then((d) => setMode(d.mode)).catch(() => setMode('none'));
+    let stop = false;
+    let tries = 0;
+    const load = () =>
+      api.get(`/api/tour/${page}`).then((d) => !stop && setMode(d.mode)).catch(() => {
+        tries += 1;
+        if (!stop && tries < 5) setTimeout(load, 4000);
+      });
+    load();
+    return () => {
+      stop = true;
+    };
   }, [page]);
 
   useEffect(() => {
-    onRunning?.(running);
-  }, [running, onRunning]);
+    onRunning?.(running, firstActive);
+  }, [running, firstActive, onRunning]);
 
-  const seen = useCallback(() => api.post(`/api/tour/${page}/seen`).catch(() => {}), [page]);
+  // Retried, because a lost 'done' would hold tickets and a lost 'offered' would offer a third run.
+  const post = useCallback((what) => {
+    const attempt = (n) => api.post(`/api/tour/${page}/${what}`).catch(() => n < 4 && setTimeout(() => attempt(n + 1), 1500 * n));
+    attempt(1);
+  }, [page]);
+  const startFirstRun = useCallback(() => {
+    started.current = true;
+    firstRun.current = true;
+    setFirstActive(true);
+    post('seen');
+    setSkippable(false);
+    setRepeatable(true);
+    setRunning(true);
+  }, [post]);
 
   useEffect(() => {
-    if (!ready || !mode || started.current) return;
-    const preview = new URLSearchParams(window.location.search).get('tour') === '1';
+    if (!ready || started.current) return;
+    const preview = isAdmin && new URLSearchParams(window.location.search).get('tour') === '1';
     if (preview) {
       started.current = true;
-      setRepeatable(true);
       setRunning(true);
     } else if (mode === 'auto') {
-      started.current = true;
-      // Counted when it starts, so a refresh in the same session does not show it again.
-      seen();
-      setRepeatable(true);
-      setRunning(true);
+      startFirstRun();
     } else if (mode === 'offer') {
       started.current = true;
       setOffer(true);
     }
-  }, [ready, mode, seen]);
+  }, [ready, mode, isAdmin, startFirstRun]);
 
+  useEffect(() => {
+    if (startSignal > 0 && !running && !firstDone.current) startFirstRun();
+    // Only a new signal starts a run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startSignal]);
+
+  const finishFirstRun = () => {
+    if (!firstRun.current) return;
+    firstRun.current = false;
+    firstDone.current = true;
+    setFirstActive(false);
+    // For the CRM, tickets start arriving after this.
+    post('done');
+    onFirstRunDone?.();
+  };
   const close = () => {
     setRunning(false);
-    // Tickets start arriving once the CRM tour is finished or skipped.
-    if (page === 'crm') api.post('/api/tour/crm/done').catch(() => {});
+    finishFirstRun();
   };
-  // The one extra run uses up the offer on a later sign-in.
+  // "Run it once more" at the end of the first run: the first run is done, and the one extra run
+  // is used up, so it is not offered again on a later sign-in.
   const repeat = () => {
+    finishFirstRun();
+    post('offered');
     setRepeatable(false);
-    seen();
+    setSkippable(true);
   };
   const answer = (yes) => {
     setOffer(false);
-    seen();
+    post('offered');
+    setSkippable(true);
     if (yes) setRunning(true);
   };
 
   return (
     <>
-      {running && <Tour steps={steps} onClose={close} onRepeat={repeatable ? repeat : null} doneLabel={doneLabel} />}
+      {running && <Tour steps={steps} onClose={close} onRepeat={repeatable ? repeat : null} doneLabel={doneLabel} canSkip={skippable} />}
       <Dialog open={offer} onClose={() => answer(false)} maxWidth="xs" fullWidth>
         <DialogTitle sx={{ fontWeight: 600 }}>See the tour again?</DialogTitle>
         <DialogContent>
@@ -196,7 +244,7 @@ export function TourHost({ page, steps, ready, onRunning, doneLabel }) {
 export const CRM_TOUR = [
   {
     title: 'Welcome to the CRM',
-    body: 'A short tour before your first customer. The ticket on screen is a practice ticket, so nothing you see here counts.\n\nCustomers then come to you on their own, a few minutes apart. You start with one at a time, and get up to three at once as your handling improves.',
+    body: 'A short tour before your first customer. The ticket on screen is a practice ticket, so nothing you see here counts.\n\nThen real customers keep coming to you on their own, a few minutes apart, up to three at once. When you finish one, the next can arrive soon after.',
   },
   { target: '[data-tour="ticket-tab"]', title: 'One tab, one customer', body: 'Each tab at the top is a separate customer. A red dot means they wrote something you have not read yet. Each ticket also has its own link.' },
   { target: '[data-tour="timer"]', title: 'Customer waiting', body: 'This timer appears when the customer writes and you have not replied yet. It counts from their first unanswered message, turns orange after 2 minutes and red after 4, and disappears when you reply.' },

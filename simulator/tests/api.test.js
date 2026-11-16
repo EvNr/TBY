@@ -14,10 +14,11 @@ process.env.CUSTOMER_REPLY_DELAY_MS = '1';
 
 const { buildApp } = await import('../server/app.js');
 const { ensureFirstAdmin } = await import('../server/auth.js');
-const { db, closeDb } = await import('../server/db.js');
-const { scoreEvaluation, buildRecord, auditEvaluation, dropUnsupported } = await import('../server/grader.js');
-const { checkDraft, numbersIn, allowedNumbers, appView } = await import('../server/customer.js');
-const { aiHistory, sweepTickets, traineeLevel, maybeHandover, handoverKind } = await import('../server/tickets.js');
+const { db, closeDb, postgresStatements, backfillTicketRefs } = await import('../server/db.js');
+const { scoreEvaluation, buildRecord, auditEvaluation, dropUnsupported, shapeProblems, mockVerdict } = await import('../server/grader.js');
+const { checkDraft, numbersIn, allowedNumbers, appView, ownNames, ASKS_IDENTITY } = await import('../server/customer.js');
+const { parseJsonReply, aiSetupWarnings } = await import('../server/ai.js');
+const { aiHistory, sweepTickets, maybeHandover, handoverKind, waitingSince, ticketQuota } = await import('../server/tickets.js');
 const { SCENARIOS, createCustomer, MOODS, scenarioById, planFollowUp, planReplyDelay, typingMs } = await import('../content/scenarios.js');
 const { ARTICLES, articleToText } = await import('../content/articles.js');
 const { ARTICLES_AR, CATEGORIES_AR } = await import('../content/articles.ar.js');
@@ -54,10 +55,14 @@ async function waitFor(fn) {
   throw new Error('timed out');
 }
 
+// One admin session for the whole file: signing in for every test would hit the sign-in rate limit.
+let adminSession = null;
 async function adminClient() {
+  if (adminSession) return adminSession;
   const a = client();
   const r = await a.post('/api/auth/login', { username: 'testadmin', secret: 'test-admin-password' });
   assert.equal(r.status, 200);
+  adminSession = a;
   return a;
 }
 
@@ -719,6 +724,9 @@ async function withConfig(section, values, fn) {
   }
 }
 
+// Arrivals are claimed for 15 seconds. Tests that fast-forward time release the claim too.
+const releaseArrival = (userId) => db.run('UPDATE users SET arrival_claim=NULL WHERE id=?', userId);
+
 // Start and finish the CRM tour, which lets tickets arrive.
 async function takeTour(t) {
   await t.post('/api/tour/crm/seen');
@@ -741,20 +749,94 @@ async function addScores(userId, scores) {
   }
 }
 
-test('tickets at once follow the trainee\'s scores: up after good streaks, back to 1 after a weak one', async () => {
-  const { cred } = await newTrainee('Level Test');
-  const id = await userIdOf(cred.username);
-  assert.equal((await traineeLevel(id)).capacity, 1);
-  await addScores(id, [85, 90]);
-  assert.equal((await traineeLevel(id)).capacity, 2);
-  await addScores(id, [95, 70, 88]);
-  assert.equal((await traineeLevel(id)).capacity, 2, 'a middling score breaks the streak');
-  await addScores(id, [92]);
-  assert.equal((await traineeLevel(id)).capacity, 3);
-  await addScores(id, [100, 100]);
-  assert.equal((await traineeLevel(id)).capacity, 3, 'never above the last level');
-  await addScores(id, [40]);
-  assert.equal((await traineeLevel(id)).capacity, 1);
+test('tickets keep arriving like a real queue, up to 3 at once, whatever the scores', async () => {
+  await withConfig('assignment', { enabled: true }, async () => {
+    const { t, cred } = await newTrainee('Realtime Test');
+    const id = await userIdOf(cred.username);
+    await addScores(id, [10, 20]);
+    await takeTour(t);
+    const open = async () => (await db.get("SELECT COUNT(*) AS n FROM tickets WHERE user_id=? AND status IN ('open','creating')", id)).n;
+    // Weak scores do not hold anything back: each time the gap has passed, one more customer arrives.
+    for (let n = 1; n <= 3; n++) {
+      await db.run('UPDATE tickets SET opened_at=? WHERE user_id=?', new Date(Date.now() - 600000).toISOString(), id);
+      await releaseArrival(id);
+      await t.get('/api/tickets');
+      await waitFor(async () => (await open()) === n);
+    }
+    // Never more than 3 at once.
+    await db.run('UPDATE tickets SET opened_at=? WHERE user_id=?', new Date(Date.now() - 600000).toISOString(), id);
+    await releaseArrival(id);
+    await t.get('/api/tickets');
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(await open(), 3);
+  });
+});
+
+test('an admin sets how many tickets a trainee receives, and no more arrive after that', async () => {
+  await withConfig('assignment', { enabled: true }, async () => {
+    const a = await adminClient();
+    assert.equal((await a.post('/api/admin/trainees', { names: ['Quota Bad'], ticketQuota: 0 })).status, 400);
+    const made = (await a.post('/api/admin/trainees', { names: ['Quota Test'], ticketQuota: 2 })).body.created[0];
+    const t = client();
+    await t.post('/api/auth/login', { username: made.username, secret: made.accessCode });
+    const id = made.id;
+    assert.deepEqual(await ticketQuota(id), { limit: 2, received: 0 });
+    await takeTour(t);
+    const next = async () => {
+      await db.run('UPDATE tickets SET opened_at=?, finished_at=? WHERE user_id=?', new Date(Date.now() - 600000).toISOString(), new Date(Date.now() - 600000).toISOString(), id);
+      await releaseArrival(id);
+      await t.get('/api/tickets');
+    };
+    const finishOpen = async () => {
+      const tk = (await t.get('/api/tickets')).body.tickets[0];
+      await t.post(`/api/tickets/${tk.id}/messages`, { text: 'Hello, this is Sara from Tabby.' });
+      await t.post(`/api/tickets/${tk.id}/finish`, { stage: 'RE' });
+    };
+    await next();
+    await waitFor(async () => (await t.get('/api/tickets')).body.tickets.length === 1);
+    await finishOpen();
+    await next();
+    await waitFor(async () => (await t.get('/api/tickets')).body.tickets.length === 1);
+    await finishOpen();
+    await next();
+    await new Promise((r) => setTimeout(r, 120));
+    const list = (await t.get('/api/tickets')).body;
+    assert.equal(list.tickets.length, 0);
+    assert.equal(list.notice, 'quota_done');
+    // The admin sees it and can raise the limit.
+    const row = (await a.get('/api/admin/trainees')).body.trainees.find((x) => x.id === id);
+    assert.equal(row.ticketQuota, 2);
+    assert.equal(row.tickets, 2);
+    assert.equal((await a.post(`/api/admin/trainees/${id}/quota`, { ticketQuota: 'ten' })).status, 400);
+    assert.equal((await a.post(`/api/admin/trainees/${id}/quota`, { ticketQuota: 3 })).status, 200);
+    await next();
+    await waitFor(async () => (await t.get('/api/tickets')).body.tickets.length === 1);
+    // Empty means no limit.
+    assert.equal((await a.post(`/api/admin/trainees/${id}/quota`, { ticketQuota: '' })).body.ticketQuota, null);
+    // A trainee cannot set it.
+    assert.equal((await t.post(`/api/admin/trainees/${id}/quota`, { ticketQuota: 50 })).status, 403);
+  });
+});
+
+test('a handover never goes to a trainee who has received all their tickets', async () => {
+  const one = await newTrainee('Full From');
+  const two = await newTrainee('Full To');
+  await two.t.get('/api/tickets');
+  const twoId = await userIdOf(two.cred.username);
+  await db.run("UPDATE users SET cohort='full-quota', ticket_quota=0 WHERE username IN (?, ?)", one.cred.username, two.cred.username);
+  await db.run('UPDATE users SET ticket_quota=NULL WHERE id<>?', twoId);
+  await db.run("UPDATE users SET status='revoked' WHERE role='trainee' AND id NOT IN (?, ?)", twoId, await userIdOf(one.cred.username));
+  try {
+    await db.run("DELETE FROM tickets WHERE user_id=(SELECT id FROM users WHERE username='testadmin')");
+    const tk = (await one.a.post('/api/tickets', { scenarioId: 'refund-late', lang: 'en', channel: 'chat' })).body.ticket;
+    await db.run("UPDATE tickets SET user_id=?, stage='RE' WHERE id=?", await userIdOf(one.cred.username), tk.id);
+    await withConfig('handover', { enabled: true }, async () => {
+      assert.equal(await maybeHandover(tk.id, () => 0), null);
+    });
+  } finally {
+    await db.run("UPDATE users SET status='active' WHERE role='trainee' AND status='revoked' AND username NOT LIKE 'revoked%'");
+    await db.run('UPDATE users SET ticket_quota=NULL WHERE id=?', twoId);
+  }
 });
 
 test('trainees cannot take tickets: one arrives on its own, and the next waits for a free slot and a gap', async () => {
@@ -770,7 +852,7 @@ test('trainees cannot take tickets: one arrives on its own, and the next waits f
     await t.get('/api/tickets');
     const first = await waitFor(async () => (await t.get('/api/tickets')).body.tickets[0]);
     assert.equal(first.status, 'open');
-    // Level 1: no second ticket while the first is open, however often the trainee polls.
+    // Not all at once: no second ticket right after the first, however often the trainee polls.
     for (let i = 0; i < 3; i++) await t.get('/api/tickets');
     await new Promise((r) => setTimeout(r, 80));
     const id = await userIdOf(cred.username);
@@ -783,7 +865,8 @@ test('trainees cannot take tickets: one arrives on its own, and the next waits f
     await new Promise((r) => setTimeout(r, 80));
     assert.equal(await count(), 0);
     // Once the gap has passed, the next customer arrives.
-    await db.run('UPDATE tickets SET finished_at=? WHERE id=?', new Date(Date.now() - 600000).toISOString(), first.id);
+    await db.run('UPDATE tickets SET opened_at=?, finished_at=? WHERE id=?', new Date(Date.now() - 600000).toISOString(), new Date(Date.now() - 600000).toISOString(), first.id);
+    await releaseArrival(id);
     await t.get('/api/tickets');
     await waitFor(async () => (await t.get('/api/tickets')).body.tickets.length === 1);
   });
@@ -847,17 +930,19 @@ test('the tour runs on the first visit, is offered once on a later sign-in, then
   const { t, cred } = await newTrainee('Tour Test');
   assert.equal((await t.get('/api/tour/crm')).body.mode, 'auto');
   await t.post('/api/tour/crm/seen');
-  // Left halfway, for example by a refresh: it starts again, because tickets wait for it.
+  // Left halfway, for example by a refresh: it starts again, however often, because tickets wait for it.
+  assert.equal((await t.get('/api/tour/crm')).body.mode, 'auto');
+  await t.post('/api/tour/crm/seen');
   assert.equal((await t.get('/api/tour/crm')).body.mode, 'auto');
   await t.post('/api/tour/crm/done');
   assert.equal((await t.get('/api/tour/crm')).body.mode, 'none', 'not again in the same session once finished');
   assert.equal((await t.get('/api/tour/kb')).body.mode, 'auto', 'each page has its own tour');
-  // A new sign-in: offered once.
+  // A new sign-in: offered once, even though the first run was restarted twice.
   const again = client();
   const code = (await (await adminClient()).post(`/api/admin/trainees/${await userIdOf(cred.username)}/reset-code`)).body.accessCode;
   assert.equal((await again.post('/api/auth/login', { username: cred.username, secret: code })).status, 200);
   assert.equal((await again.get('/api/tour/crm')).body.mode, 'offer');
-  await again.post('/api/tour/crm/seen');
+  await again.post('/api/tour/crm/offered');
   assert.equal((await again.get('/api/tour/crm')).body.mode, 'none');
   // Admins are never shown it.
   assert.equal((await (await adminClient()).get('/api/tour/crm')).body.mode, 'none');
@@ -982,8 +1067,8 @@ test('the tour shows a practice ticket that is never stored', async () => {
   assert.equal(n, 0);
 });
 
-test('a struggling trainee gets no new ticket while a customer waits too long', async () => {
-  await withConfig('assignment', { enabled: true, levels: [2, 2, 3] }, async () => {
+test('with the optional hold on, no new ticket arrives while a customer waits too long', async () => {
+  await withConfig('assignment', { enabled: true, holdWhileWaitingSec: 150 }, async () => {
     const { t, cred } = await newTrainee('Struggle Test');
     await takeTour(t);
     await t.get('/api/tickets');
@@ -997,6 +1082,7 @@ test('a struggling trainee gets no new ticket while a customer waits too long', 
     assert.equal((await db.get("SELECT COUNT(*) AS n FROM tickets WHERE user_id=? AND status IN ('open','creating')", id)).n, 1);
     // Once they reply, the second ticket can come.
     await t.post(`/api/tickets/${first.id}/messages`, { text: 'Hello, I am checking this now.' });
+    await releaseArrival(id);
     await t.get('/api/tickets');
     await waitFor(async () => (await db.get("SELECT COUNT(*) AS n FROM tickets WHERE user_id=? AND status IN ('open','creating')", id)).n === 2);
   });
@@ -1043,6 +1129,275 @@ test('a handover carries a summary of the earlier handling', async () => {
     assert.ok(ctx.handover.summary.includes('Your refund is on its way.'));
     assert.equal(ctx.handover.noteCount, 1);
   });
+});
+
+test('the grader reply is read from plain JSON, a fenced block or surrounding text, and checked against the schema', () => {
+  assert.equal(parseJsonReply('{"a":1}').a, 1);
+  assert.equal(parseJsonReply('Here it is:\n```json\n{"a":2}\n```').a, 2);
+  assert.equal(parseJsonReply('Sure. {"a":3} Hope this helps.').a, 3);
+  assert.throws(() => parseJsonReply('no json at all'), SyntaxError);
+  assert.throws(() => parseJsonReply('[1,2]'), SyntaxError);
+  const s = scenarioById('ext-health');
+  const c = createCustomer({ scenarioId: s.id, lang: 'en' });
+  const good = mockVerdict({ scenario: s, ctx: c.ctx, activity: [], conversation: [{ role: 'agent', text: 'hi' }] });
+  assert.deepEqual(shapeProblems(good), []);
+  // A reply in another shape is caught, instead of every area silently failing.
+  const { areas, ...noAreas } = good;
+  assert.ok(shapeProblems(noAreas).includes('evaluation.areas is missing'));
+  assert.ok(shapeProblems({ ...good, areas: [] }).some((p) => p.startsWith('evaluation.areas should be object')));
+  assert.ok(shapeProblems({ ...good, areas: { ...good.areas, tone: { ...good.areas.tone, verdict: 'ok' } } }).some((p) => p.includes('areas.tone.verdict must be one of')));
+  const { empathy, ...threeAreas } = good.areas;
+  assert.ok(shapeProblems({ ...good, areas: threeAreas }).includes('evaluation.areas.empathy is missing'));
+});
+
+test('a customer who introduces themselves by name is asked to write again', () => {
+  const c = createCustomer({ scenarioId: 'refund-late', lang: 'en' });
+  const names = ownNames(c.account);
+  assert.ok(names.length >= 2);
+  const opts = { lang: 'en', channel: 'chat', allowed: new Set(), ownNames: names };
+  const first = names[0].charAt(0) + names[0].slice(1).toLowerCase();
+  assert.ok(checkDraft(`hi, I'm ${first}, my refund has not arrived`, opts).some((p) => p.code === 'introduced' && !p.hard));
+  assert.ok(checkDraft('Hello, my name is Sara', opts).some((p) => p.code === 'introduced'));
+  assert.ok(checkDraft('السلام عليكم، اسمي ليان', { ...opts, lang: 'ar' }).some((p) => p.code === 'introduced'));
+  assert.deepEqual(checkDraft('hi, my refund has not arrived yet', opts), []);
+});
+
+test('an unfinished first tour keeps holding tickets in every session, and "run it once more" uses up the later offer', async () => {
+  await withConfig('assignment', { enabled: true }, async () => {
+    const { t, cred } = await newTrainee('Tour Hold');
+    const id = await userIdOf(cred.username);
+    await t.post('/api/tour/crm/seen');
+    // Long after the start, still no ticket and still the mandatory run.
+    await db.run("UPDATE tours SET updated_at=? WHERE user_id=? AND page='crm'", new Date(Date.now() - 3 * 3600000).toISOString(), id);
+    assert.equal((await t.get('/api/tickets')).body.notice, 'tour');
+    assert.equal((await t.get('/api/tour/crm')).body.mode, 'auto');
+    // "Run it once more" at the end of the first run: done, and the extra run is used.
+    await t.post('/api/tour/crm/done');
+    await t.post('/api/tour/crm/offered');
+    const again = client();
+    const code = (await (await adminClient()).post(`/api/admin/trainees/${id}/reset-code`)).body.accessCode;
+    await again.post('/api/auth/login', { username: cred.username, secret: code });
+    assert.equal((await again.get('/api/tour/crm')).body.mode, 'none');
+  });
+  // A trainee who saw a tour before it became mandatory is not held.
+  const { t: old, cred: oldCred } = await newTrainee('Tour Legacy');
+  await db.run("INSERT INTO tours (user_id, page, views, last_session, updated_at) VALUES (?, 'crm', 1, 'x', '2026-11-09T10:00:00.000Z')", await userIdOf(oldCred.username));
+  assert.equal((await old.get('/api/tour/crm')).body.mode, 'offer');
+  await db.run("UPDATE tours SET views=2 WHERE user_id=? AND page='crm'", await userIdOf(oldCred.username));
+  assert.equal((await old.get('/api/tour/crm')).body.mode, 'none');
+  // The Knowledge Hub first run is mandatory too until done.
+  const { t: kb } = await newTrainee('Tour KB');
+  await kb.post('/api/tour/kb/seen');
+  assert.equal((await kb.get('/api/tour/kb')).body.mode, 'auto');
+  await kb.post('/api/tour/kb/done');
+  assert.equal((await kb.get('/api/tour/kb')).body.mode, 'none');
+  assert.equal((await kb.post('/api/tour/nope/done')).status, 404);
+});
+
+test('two polls at the same moment never deliver two tickets together', async () => {
+  await withConfig('assignment', { enabled: true }, async () => {
+    const { t, cred } = await newTrainee('Race Test');
+    const id = await userIdOf(cred.username);
+    await takeTour(t);
+    await Promise.all([t.get('/api/tickets'), t.get('/api/tickets'), t.get('/api/tickets'), t.get('/api/tickets')]);
+    await new Promise((r) => setTimeout(r, 300));
+    const n = (await db.get("SELECT COUNT(*) AS n FROM tickets WHERE user_id=? AND status IN ('open','creating')", id)).n;
+    assert.equal(n, 1);
+  });
+});
+
+test('the waiting time starts at the first unanswered customer message, never in a handover\'s earlier chat', () => {
+  const at = (s) => new Date(Date.UTC(2026, 10, 16, 10, 0, s)).toISOString();
+  const conv = [
+    { role: 'customer', ts: at(0) },
+    { role: 'agent', ts: at(10) },
+    { role: 'customer', ts: at(20) },
+    { role: 'customer', ts: at(40) },
+  ];
+  assert.equal(waitingSince(conv), Date.parse(at(20)));
+  assert.equal(waitingSince([...conv, { role: 'agent', ts: at(50) }]), null);
+  const handover = [
+    { role: 'customer', ts: at(0), prior: true },
+    { role: 'agent', ts: at(5), prior: true },
+    { role: 'customer', ts: at(9), prior: true },
+    { role: 'system', ts: at(30) },
+    { role: 'customer', ts: at(60) },
+  ];
+  assert.equal(waitingSince(handover), Date.parse(at(60)));
+});
+
+test('only resolved or closed trainee tickets are handed over, never pending, hold, escalated or an admin\'s', async () => {
+  const one = await newTrainee('No Handover From');
+  const two = await newTrainee('No Handover To');
+  await two.t.get('/api/tickets');
+  await db.run("UPDATE users SET cohort='no-handover' WHERE username IN (?, ?)", one.cred.username, two.cred.username);
+  await db.run("DELETE FROM tickets WHERE user_id=(SELECT id FROM users WHERE username='testadmin')");
+  await withConfig('handover', { enabled: true }, async () => {
+    for (const stage of ['PE', 'HO', 'ES']) {
+      const tk = (await one.a.post('/api/tickets', { scenarioId: 'refund-late', lang: 'en', channel: 'chat' })).body.ticket;
+      await db.run('UPDATE tickets SET user_id=?, stage=? WHERE id=?', await userIdOf(one.cred.username), stage, tk.id);
+      assert.equal(await maybeHandover(tk.id, () => 0), null, stage);
+      await db.run('DELETE FROM tickets WHERE id=?', tk.id);
+    }
+    // An admin's own test ticket, finished as Resolved, stays with the admin.
+    const own = (await one.a.post('/api/tickets', { scenarioId: 'refund-late', lang: 'en', channel: 'chat' })).body.ticket;
+    await db.run("UPDATE tickets SET stage='RE' WHERE id=?", own.id);
+    assert.equal(await maybeHandover(own.id, () => 0), null);
+  });
+});
+
+test('a handover gets no greeting, its summary hides the scenario, and the 3-minute follow-up still comes', async () => {
+  const one = await newTrainee('Auto Handover From');
+  const two = await newTrainee('Auto Handover To');
+  await two.t.get('/api/tickets');
+  await takeTour(two.t);
+  await db.run("UPDATE users SET cohort='auto-handover' WHERE username IN (?, ?)", one.cred.username, two.cred.username);
+  await db.run("DELETE FROM tickets WHERE user_id=(SELECT id FROM users WHERE username='testadmin')");
+  const tk = (await one.a.post('/api/tickets', { scenarioId: 'refund-late', lang: 'en', channel: 'chat' })).body.ticket;
+  await db.run('UPDATE tickets SET user_id=? WHERE id=?', await userIdOf(one.cred.username), tk.id);
+  await one.t.post(`/api/tickets/${tk.id}/messages`, { text: 'Your refund is on its way.' });
+  await one.t.post(`/api/tickets/${tk.id}/finish`, { stage: 'RE' });
+  let newId;
+  await withConfig('handover', { enabled: true, delaySec: [0, 0] }, async () => {
+    newId = await maybeHandover(tk.id, () => 0);
+  });
+  const ctx = JSON.parse((await db.get('SELECT ctx_json FROM tickets WHERE id=?', newId)).ctx_json);
+  assert.ok(!ctx.handover.summary.includes(scenarioById('refund-late').title), 'the scenario stays hidden');
+  await withConfig('automation', { enabled: true }, async () => {
+    await withConfig('assignment', { enabled: true }, async () => {
+      await two.t.get('/api/tickets');
+      await waitFor(async () => (await two.t.get('/api/tickets')).body.tickets.some((x) => x.id === newId));
+    });
+    const autos = async () => JSON.parse((await db.get('SELECT conversation_json FROM tickets WHERE id=?', newId)).conversation_json).filter((m) => m.auto && !m.prior);
+    assert.equal((await autos()).length, 0, 'no new greeting on a handover');
+    await db.run('UPDATE tickets SET opened_at=? WHERE id=?', new Date(Date.now() - 200000).toISOString(), newId);
+    await two.t.get('/api/tickets');
+    assert.equal((await autos()).length, 1, 'the follow-up still comes');
+  });
+});
+
+test('admins can recover an evaluation stuck in grading, and trainees cannot retry evaluations', async () => {
+  const { t, a } = await newTrainee('Stuck Grading');
+  const tk = (await t.post('/api/tickets')).body.ticket;
+  await t.post(`/api/tickets/${tk.id}/messages`, { text: 'Hello, this is Sara from Tabby.' });
+  await t.post(`/api/tickets/${tk.id}/finish`, { stage: 'RE' });
+  await waitFor(async () => (await a.get(`/api/admin/review/${tk.ref}`)).body.ticket.status === 'graded');
+  // The grading run died with its function: still 'grading' long after, and the trainee is gone.
+  await db.run("UPDATE tickets SET status='grading', evaluation_json=NULL, updated_at=? WHERE id=?", new Date(Date.now() - 3600000).toISOString(), tk.id);
+  assert.equal((await a.get(`/api/admin/review/${tk.ref}`)).body.ticket.status, 'grade_failed');
+  // Only an admin retries it.
+  assert.equal((await t.post(`/api/tickets/${tk.id}/finish`, {})).status, 409);
+  assert.equal((await a.post(`/api/admin/tickets/${tk.id}/regrade`)).status, 200);
+  await waitFor(async () => (await a.get(`/api/admin/review/${tk.ref}`)).body.ticket.status === 'graded');
+});
+
+test('Knowledge Hub questions count on the open ticket, even when the session points at a finished one', async () => {
+  const { t, a } = await newTrainee('KB Limit');
+  const done = (await t.post('/api/tickets')).body.ticket;
+  await t.post(`/api/tickets/${done.id}/messages`, { text: 'Hello, this is Sara from Tabby.' });
+  await t.post(`/api/tickets/${done.id}/active`);
+  await t.post(`/api/tickets/${done.id}/finish`, { stage: 'RE' });
+  const open = (await t.post('/api/tickets')).body.ticket;
+  // Pointing the session at the finished ticket is ignored.
+  await t.post(`/api/tickets/${done.id}/active`);
+  const asked = async () => JSON.parse((await db.get('SELECT activity_json FROM tickets WHERE id=?', open.id)).activity_json).filter((x) => x.type === 'kb_ask').length;
+  await withConfig('simulator', { maxKbQuestionsPerTicket: 3 }, async () => {
+    // The same question twice is counted twice.
+    await t.post('/api/kb/ask', { q: 'what is the service fee' });
+    await t.post('/api/kb/ask', { q: 'what is the service fee' });
+    assert.equal(await asked(), 2);
+    // Parallel questions cannot pass the limit.
+    const results = await Promise.all([1, 2, 3, 4].map(() => t.post('/api/kb/ask', { q: 'how do refunds work' })));
+    assert.equal(results.filter((r) => r.status === 200).length, 1);
+    assert.equal(await asked(), 3);
+  });
+  await a.get('/api/admin/tickets');
+});
+
+test('the admin dashboard warns about mock mode and missing keys', () => {
+  const saved = { p: process.env.AI_PROVIDER, a: process.env.ANTHROPIC_API_KEY, g: process.env.GEMINI_API_KEY };
+  try {
+    assert.ok(aiSetupWarnings()[0].includes('AI_PROVIDER is set to mock'));
+    delete process.env.AI_PROVIDER;
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    const w = aiSetupWarnings();
+    assert.ok(w.some((x) => x.includes('ANTHROPIC_API_KEY is not set')));
+    assert.ok(w.some((x) => x.includes('No AI key is set')));
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+    assert.deepEqual(aiSetupWarnings(), []);
+  } finally {
+    for (const [k, v] of [['AI_PROVIDER', saved.p], ['ANTHROPIC_API_KEY', saved.a], ['GEMINI_API_KEY', saved.g]]) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('the name check ignores ordinary phrases, catches Arabic introductions, and allows a name the agent asked for', () => {
+  const c = createCustomer({ scenarioId: 'refund-late', lang: 'ar' });
+  const names = ownNames(c.account);
+  assert.ok(names.some((n) => /[؀-ۿ]/.test(n)), 'Arabic forms of the name are included');
+  const ar = { lang: 'ar', channel: 'chat', allowed: new Set(), ownNames: names };
+  const en = { ...ar, lang: 'en' };
+  // Ordinary messages are fine.
+  assert.deepEqual(checkDraft('الرقم مو مسجل باسمي، هذا رقم الشغل', ar), []);
+  assert.deepEqual(checkDraft('yes my name is on the card', en), []);
+  assert.deepEqual(checkDraft("honestly this is Tabby's fault not mine", en), []);
+  // An Arabic introduction with the customer's own name is caught.
+  const arFirst = names.find((n) => /[؀-ۿ]/.test(n));
+  assert.ok(checkDraft(`هلا، معك ${arFirst}، عندي مشكلة بالطلب`, ar).some((p) => p.code === 'introduced'));
+  // The agent asked for the name: saying it is right.
+  assert.deepEqual(checkDraft(`${names[0]} ${names[1]}`, { ...en, nameAsked: true }), []);
+});
+
+test('the name check: greetings do not switch it off, emails and ordinary Arabic words are fine', () => {
+  assert.equal(ASKS_IDENTITY.test('Hello, my name is Ahmed, I will be helping you today.'), false);
+  assert.equal(ASKS_IDENTITY.test('the merchant name on the receipt is wrong'), false);
+  assert.equal(ASKS_IDENTITY.test('Could you confirm your full name please?'), true);
+  assert.equal(ASKS_IDENTITY.test('ممكن تأكد لي الإيميل المسجل؟'), true);
+  const names = ['TURKI', 'ALOTAIBI', 'تركي', 'العتيبي'];
+  const en = { lang: 'en', channel: 'chat', allowed: new Set(), ownNames: names };
+  const ar = { ...en, lang: 'ar' };
+  assert.deepEqual(checkDraft('its turki.alotaibi.sim@example.com', en), []);
+  assert.deepEqual(checkDraft('طلبت من مطعم تركي وما وصل الطلب', ar), []);
+  assert.ok(checkDraft('هلا، أنا تركي العتيبي وعندي مشكلة', ar).some((p) => p.code === 'introduced'));
+  assert.ok(checkDraft('Hi, Turki here, my refund is late', en).some((p) => p.code === 'introduced'));
+});
+
+test('an old Postgres database gains the new columns and every ticket gets a link id', async () => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const pg = new PGlite();
+  const toDollar = (sql) => {
+    let n = 0;
+    return sql.replace(/\?/g, () => `$${++n}`);
+  };
+  try {
+    // The first version of the schema: no ref on tickets, no ticket limit or arrival claim on users.
+    await pg.exec(`CREATE TABLE users (id BIGSERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, role TEXT NOT NULL, secret_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active', cohort TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, last_active_at TEXT);
+      CREATE TABLE tickets (id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, scenario_id TEXT NOT NULL, lang TEXT NOT NULL, mood TEXT NOT NULL,
+      customer_name TEXT NOT NULL, stage TEXT NOT NULL DEFAULT 'OP', status TEXT NOT NULL DEFAULT 'open', ctx_json TEXT NOT NULL, account_json TEXT NOT NULL, conversation_json TEXT NOT NULL,
+      activity_json TEXT NOT NULL DEFAULT '[]', evaluation_json TEXT, score INTEGER, customer_typing INTEGER NOT NULL DEFAULT 0, nudges INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0,
+      opened_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT);
+      INSERT INTO users (username, display_name, role, secret_hash, created_at) VALUES ('old', 'Old', 'trainee', 'x', '2026-11-01');
+      INSERT INTO tickets (user_id, scenario_id, lang, mood, customer_name, ctx_json, account_json, conversation_json, opened_at, updated_at) VALUES (1, 's', 'en', 'm', 'N', '{}', '{}', '[]', 'a', 'b');`);
+    for (const sql of postgresStatements()) await pg.query(sql);
+    const d = {
+      all: async (sql, params) => (await pg.query(toDollar(sql), params)).rows,
+      run: async (sql, params) => ({ changes: (await pg.query(toDollar(sql), params)).affectedRows ?? 0 }),
+    };
+    await backfillTicketRefs(d);
+    const t = (await pg.query('SELECT ref FROM tickets')).rows[0];
+    assert.match(t.ref, /^[0-9a-f-]{36}$/);
+    const u = (await pg.query('SELECT ticket_quota, arrival_claim FROM users')).rows[0];
+    assert.equal(u.ticket_quota, null);
+    assert.equal(u.arrival_claim, null);
+    // Running everything again changes nothing and does not fail.
+    for (const sql of postgresStatements()) await pg.query(sql);
+  } finally {
+    await pg.close();
+  }
 });
 
 test('ordinary customer words are never mistaken for stepping out of character', () => {

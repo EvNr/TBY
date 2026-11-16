@@ -21,6 +21,8 @@ const GRADING_STUCK_MS = 6 * 60000;
 const REPLY_STUCK_MS = 90000;
 const CREATING_STUCK_MS = 3 * 60000;
 const msgId = () => randomBytes(5).toString('hex');
+// The trainee's own last message to the customer: not an automated one.
+const lastTraineeText = (conversation) => [...conversation].reverse().find((m) => m.role === 'agent' && !m.auto)?.text ?? '';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Keeps the function alive after the response on Vercel. Locally the promise simply runs.
@@ -232,11 +234,20 @@ export async function createTicket(user, opts = {}) {
     await db.run('DELETE FROM tickets WHERE id=?', id);
     return limitError;
   }
+  if (opts.limit && !(await wonArrival(user.id, id))) {
+    await db.run('DELETE FROM tickets WHERE id=?', id);
+    return { error: 'Another ticket is already arriving.', status: 409 };
+  }
+  if (opts.limit && (await overQuota(user.id))) {
+    await db.run('DELETE FROM tickets WHERE id=?', id);
+    return { error: 'All tickets for this trainee have been received.', status: 409 };
+  }
 
   let opening;
   try {
     opening = await writeCustomerMessage({
       system: customerSystem({ lang: c.lang, mood: c.mood, account: c.account }, c.scenario, c.ctx),
+      account: c.account,
       messages: aiHistory([]),
       lang: c.lang,
       channel: c.ctx.channel,
@@ -324,71 +335,89 @@ async function autoFollowUp(t, now) {
 export { aiHistory };
 
 // ── Automatic assignment ──────────────────────────────────────────────────────
-// Trainees do not take tickets. Each poll checks whether the next one is due: a trainee works
-// 1, then 2, then 3 tickets at once as their scores improve, and drops back to 1 after a weak score.
-// New tickets arrive a few minutes apart, never all at once. Timings come from the last ticket's
-// id, so they stay the same on every poll and need no stored state.
+// Trainees do not take tickets. Customers arrive like a real queue: one arrival a random few
+// minutes after the last, whatever the trainee's scores, up to maxAtOnce open at once. A customer
+// who arrives while the trainee is full waits, and is assigned soon after a ticket is finished.
+// Timings come from the last ticket's id, so every poll computes the same times without stored state.
 const seeded = (n, salt) => {
   const x = Math.sin(n * 12.9898 + salt * 78.233) * 43758.5453;
   return x - Math.floor(x);
 };
 const secondsBetween = ([min, max], r) => (min + r * (max - min)) * 1000;
 
-export async function traineeLevel(userId) {
-  const A = T.assignment;
-  const rows = (await db.all('SELECT score FROM tickets WHERE user_id=? AND score IS NOT NULL ORDER BY finished_at DESC, id DESC LIMIT 60', userId)).reverse();
-  let i = 0;
-  let streak = 0;
-  for (const { score } of rows) {
-    if (score < A.levelDownScore) {
-      i = 0;
-      streak = 0;
-    } else if (score >= A.levelUpScore) {
-      streak += 1;
-      if (streak >= A.levelUpStreak && i < A.levels.length - 1) {
-        i += 1;
-        streak = 0;
-      }
-    } else {
-      streak = 0;
-    }
-  }
-  return { level: i + 1, capacity: A.levels[i] };
+// A trainee's ticket limit and how many tickets they have received, handovers included. limit null
+// means no limit besides the daily one.
+export async function ticketQuota(userId) {
+  const row = await db.get(
+    "SELECT u.ticket_quota AS q, (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.status NOT IN ('creating','queued')) AS n FROM users u WHERE u.id=?",
+    userId,
+  );
+  const q = row?.q === null || row?.q === undefined ? null : Number(row.q);
+  return { limit: q, received: Number(row?.n ?? 0) };
+}
+
+// After a new ticket took its slot: is the trainee now past their limit? Counts the new one too.
+async function overQuota(userId) {
+  const row = await db.get(
+    "SELECT u.ticket_quota AS q, (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.status<>'queued') AS n FROM users u WHERE u.id=?",
+    userId,
+  );
+  return row?.q !== null && row?.q !== undefined && Number(row.n) > Number(row.q);
 }
 
 // When the customer's first unanswered message arrived, or null when the agent has the last word.
-// Later customer messages do not restart the wait. The CRM timer uses the same rule.
+// Later customer messages do not restart the wait. On a handover the wait never reaches back into the
+// earlier conversation. The CRM timer (src/pages/Crm.jsx) uses the same rule.
 export function waitingSince(conversation) {
   const chat = conversation.filter((m) => m.role === 'customer' || m.role === 'agent');
   let i = chat.length;
-  while (i > 0 && chat[i - 1].role === 'customer') i -= 1;
+  while (i > 0 && chat[i - 1].role === 'customer' && !chat[i - 1].prior) i -= 1;
   return chat[i] ? Date.parse(chat[i].ts) : null;
 }
 
-// The CRM tour runs before the first ticket. Hold tickets until it is done, or while a first run
-// started in the last TOUR_HOLD_MS has not finished. Earlier trainees, who saw no tour, are not held.
-const TOUR_HOLD_MS = 15 * 60000;
+// The guided tours. Rows in tours: <page>_start when a run starts, <page>_done when the first run was
+// walked to the end, <page>_offer when the one extra run was used (at the end of the first run, or
+// when offered on a later sign-in). A plain <page> row was written by the earlier version of the app,
+// before the first run became mandatory: it counts as done, and with 2 or more views as offered too.
+export async function tourState(userId, page) {
+  const rows = await db.all('SELECT page, views, last_session FROM tours WHERE user_id=? AND page IN (?,?,?)', userId, page, `${page}_done`, `${page}_offer`);
+  const by = Object.fromEntries(rows.map((r) => [r.page, r]));
+  const legacy = by[page] ?? null;
+  const done = by[`${page}_done`] ?? legacy;
+  return { done: Boolean(done), doneSession: done?.last_session ?? '', offered: Boolean(by[`${page}_offer`]) || Number(legacy?.views ?? 0) >= 2 };
+}
+
+// The CRM tour runs before the first ticket: nothing arrives until its first run is finished.
 async function tourHolds(userId) {
-  const rows = await db.all("SELECT page, updated_at FROM tours WHERE user_id=? AND page IN ('crm','crm_done')", userId);
-  const started = rows.find((r) => r.page === 'crm');
-  if (rows.some((r) => r.page === 'crm_done')) return false;
-  if (!started) return true;
-  return Date.parse(started.updated_at) > Date.now() - TOUR_HOLD_MS;
+  return !(await tourState(userId, 'crm')).done;
+}
+
+// Two polls can both decide that the next ticket is due. Of the tickets that started in the last
+// ARRIVAL_WINDOW_MS, only the earliest stays, so tickets never arrive together. Real arrivals are
+// always further apart than this: at least the smallest gap after finishing a ticket.
+const ARRIVAL_WINDOW_MS = 15000;
+async function wonArrival(userId, id) {
+  const since = new Date(Date.now() - ARRIVAL_WINDOW_MS).toISOString();
+  const first = await db.get("SELECT id FROM tickets WHERE user_id=? AND status IN ('open','creating') AND opened_at>=? ORDER BY opened_at, id LIMIT 1", userId, since);
+  return !first || Number(first.id) === id;
 }
 
 // Returns a notice for the trainee's screen, or null.
 async function deliverTickets(user) {
   const A = T.assignment;
   if (!A.enabled || user.role !== 'trainee') return null;
+  // All the tickets the admin set for this trainee have been received.
+  const quota = await ticketQuota(user.id);
+  if (quota.limit !== null && quota.received >= quota.limit) return 'quota_done';
   const active = await db.all("SELECT id FROM tickets WHERE user_id=? AND status IN ('open','creating')", user.id);
-  const { capacity } = await traineeLevel(user.id);
+  const capacity = A.maxAtOnce;
   if (active.length >= capacity) return null;
   if ((await ticketsToday(user.id)) >= T.simulator.maxTicketsPerDay) return 'daily_limit';
   // Nothing arrives before the trainee has taken the CRM tour.
   if (await tourHolds(user.id)) return 'tour';
   const now = Date.now();
-  // Struggling right now: a customer has waited too long for a reply. Let the trainee catch up first.
-  if (active.length) {
+  // Optional: no new ticket while a customer has waited too long for a reply.
+  if (A.holdWhileWaitingSec > 0 && active.length) {
     const open = await db.all("SELECT conversation_json FROM tickets WHERE user_id=? AND status='open'", user.id);
     const longest = Math.max(0, ...open.map((r) => {
       const since = waitingSince(JSON.parse(r.conversation_json));
@@ -398,12 +427,21 @@ async function deliverTickets(user) {
   }
 
   const last = await db.get("SELECT MAX(id) AS id, MAX(opened_at) AS opened, MAX(finished_at) AS finished FROM tickets WHERE user_id=? AND status<>'queued'", user.id);
+  // The next customer arrives a random few minutes after the last one did. If they arrived while the
+  // trainee was full, they are assigned a few seconds after the trainee finished a ticket.
   let due = 0;
-  if (last?.finished) due = Date.parse(last.finished) + secondsBetween(A.afterFinishGapSec, seeded(Number(last.id), 2));
-  // Already busy with a ticket: the next one arrives a few minutes after the last one did.
-  if (active.length && last?.opened) due = Math.max(due, Date.parse(last.opened) + secondsBetween(A.arrivalGapSec, seeded(Number(last.id), 1)));
+  if (last?.opened) due = Date.parse(last.opened) + secondsBetween(A.arrivalGapSec, seeded(Number(last.id), 1));
+  if (last?.finished) due = Math.max(due, Date.parse(last.finished) + secondsBetween(A.afterFinishGapSec, seeded(Number(last.id), 2)));
   if (now < due) return null;
 
+  // Claim the arrival in one write, so two polls, even on two servers, never both deliver one.
+  const claimed = await db.run(
+    'UPDATE users SET arrival_claim=? WHERE id=? AND (arrival_claim IS NULL OR arrival_claim<?)',
+    new Date(now + ARRIVAL_WINDOW_MS).toISOString(),
+    user.id,
+    new Date(now).toISOString(),
+  );
+  if (claimed.changes !== 1) return null;
   // A customer coming back on a handed-over ticket goes first.
   const queued = await db.all("SELECT id, ctx_json FROM tickets WHERE user_id=? AND status='queued' ORDER BY id", user.id);
   const ready = queued.find((q) => (JSON.parse(q.ctx_json).handover?.availableAt ?? 0) <= now);
@@ -441,10 +479,17 @@ export async function maybeHandover(ticketId, rng = Math.random) {
   const t = await load(ticketId);
   if (!t || t.ctx.handover || !H.stages.includes(t.stage) || !handoverKind(scenarioById(t.scenario_id))) return null;
   if (rng() >= H.chance) return null;
-  const from = await db.get('SELECT username, cohort FROM users WHERE id=?', t.user_id);
+  const from = await db.get('SELECT username, cohort, role FROM users WHERE id=?', t.user_id);
+  if (!from || from.role !== 'trainee') return null;
   const since = new Date(Date.now() - H.activeWithinHours * 3600000).toISOString();
-  const others = await db.all("SELECT id, cohort FROM users WHERE role='trainee' AND status='active' AND id<>? AND last_active_at>=?", t.user_id, since);
-  if (!from || !others.length) return null;
+  // Only trainees with room under their ticket limit; queued handovers count as received.
+  const others = await db.all(
+    `SELECT u.id, u.cohort FROM users u WHERE u.role='trainee' AND u.status='active' AND u.id<>? AND u.last_active_at>=?
+     AND (u.ticket_quota IS NULL OR u.ticket_quota > (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.status<>'creating'))`,
+    t.user_id,
+    since,
+  );
+  if (!others.length) return null;
   const sameCohort = others.filter((o) => o.cohort && o.cohort === from.cohort);
   const pool = sameCohort.length ? sameCohort : others;
   const target = pool[Math.floor(rng() * pool.length) % pool.length];
@@ -477,7 +522,6 @@ export async function maybeHandover(ticketId, rng = Math.random) {
 // A short summary for the next agent, written once when the ticket is handed over. The earlier
 // conversation and internal notes travel with the ticket as they are.
 async function addHandoverSummary(id, t, fromUser) {
-  const scenario = scenarioById(t.scenario_id);
   const notes = t.conversation.filter((m) => m.role === 'note').map((m) => m.text);
   const transcript = t.conversation
     .filter((m) => ['customer', 'agent', 'note'].includes(m.role))
@@ -485,7 +529,8 @@ async function addHandoverSummary(id, t, fromUser) {
     .join('\n');
   const procedures = t.activity.filter((a) => a.type === 'procedure').map((a) => `- ${a.detail}`).join('\n') || '- none';
   const lastAgent = [...t.conversation].reverse().find((m) => m.role === 'agent' && !m.auto);
-  const mockText = `${fromUser} handled this ${scenario?.title ? `case (${scenario.title})` : 'case'} and set it to ${STAGES[t.stage]}. Last reply to the customer: "${(lastAgent?.text ?? '').slice(0, 200)}"${notes.length ? ` Internal notes: ${notes.length}.` : ''}`;
+  // Only what the next trainee can already see: never the scenario, which stays hidden on open tickets.
+  const mockText = `${fromUser} handled this case and set it to ${STAGES[t.stage]}. Last reply to the customer: "${(lastAgent?.text ?? '').slice(0, 200)}"${notes.length ? ` Internal notes: ${notes.length}.` : ''}`;
   let summary;
   try {
     summary = await assistTurn({
@@ -516,7 +561,7 @@ async function openHandover(user, id, capacity) {
   if (claimed.changes !== 1) return;
   const requeue = () => db.run("UPDATE tickets SET status='queued' WHERE id=? AND status='creating'", id);
   const busy = await db.get("SELECT COUNT(*) AS n FROM tickets WHERE user_id=? AND status IN ('open','creating')", user.id);
-  if (busy.n > capacity) return requeue();
+  if (busy.n > capacity || !(await wonArrival(user.id, id)) || (await overQuota(user.id))) return requeue();
 
   const t = await load(id);
   const scenario = scenarioById(t.scenario_id);
@@ -532,6 +577,8 @@ async function openHandover(user, id, capacity) {
     if (!scenario) throw new AiError('This customer scenario no longer exists.', 'scenario');
     raw = await writeCustomerMessage({
       system: customerSystem(t, scenario, t.ctx),
+      account: t.account,
+      lastTraineeText: lastTraineeText(t.conversation),
       messages,
       lang: t.lang,
       channel: email ? 'email' : 'chat',
@@ -627,7 +674,7 @@ async function writeReply(ticketId, startedAt) {
   let failure = null;
   try {
     if (!scenario) throw new AiError('This customer scenario no longer exists.', 'scenario');
-    raw = await writeCustomerMessage({ system: customerSystem(t, scenario, t.ctx), messages: aiHistory(t.conversation), mockText: mock, lang: t.lang, channel: 'chat', onFail: 'throw' });
+    raw = await writeCustomerMessage({ system: customerSystem(t, scenario, t.ctx), messages: aiHistory(t.conversation), mockText: mock, lang: t.lang, channel: 'chat', onFail: 'throw', account: t.account, lastTraineeText: lastTraineeText(t.conversation) });
   } catch (err) {
     failure = err instanceof AiError ? err.message : 'AI error';
   }
@@ -732,11 +779,11 @@ const CLIENT_ACTIVITY = new Set([
 ]);
 const MAX_CLIENT_ACTIVITY = 300;
 
-function pushActivity(t, type, detail, src, maxLen) {
+function pushActivity(t, type, detail, src, maxLen, keepRepeats = false) {
   // eslint-disable-next-line no-control-regex
   const d = String(detail ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, maxLen);
   const last = t.activity[t.activity.length - 1];
-  if (last && last.type === type && last.detail === d) return false; // collapse exact repeats
+  if (!keepRepeats && last && last.type === type && last.detail === d) return false; // collapse exact repeats
   t.activity.push({ ts: nowIso(), type, detail: d, src });
   return true;
 }
@@ -755,6 +802,30 @@ export async function logServerActivity(ticketId, type, detail) {
     if (t.status !== 'open') return { abort: true };
     return pushActivity(t, type, detail, 'server', 2000) ? undefined : { abort: true };
   });
+}
+
+// The open ticket a trainee's Knowledge Hub use belongs to: the ticket in front if it is theirs and
+// open, otherwise their most recently updated open ticket, otherwise none.
+export async function kbTicketFor(user) {
+  const active = user.active_ticket_id ? Number(user.active_ticket_id) : null;
+  if (active) {
+    const t = await db.get("SELECT id FROM tickets WHERE id=? AND user_id=? AND status='open'", active, user.id);
+    if (t) return Number(t.id);
+  }
+  const latest = await db.get("SELECT id FROM tickets WHERE user_id=? AND status='open' ORDER BY updated_at DESC, id DESC LIMIT 1", user.id);
+  return latest ? Number(latest.id) : null;
+}
+
+// Counts and logs one Knowledge Hub question in a single write, so parallel questions cannot pass
+// the limit. Every question is logged, repeats included.
+export async function logKbAsk(ticketId, question) {
+  const out = await mutateTicket(ticketId, (t) => {
+    if (t.status !== 'open') return { abort: { ok: true } };
+    if (t.activity.filter((a) => a.type === 'kb_ask').length >= T.simulator.maxKbQuestionsPerTicket) return { abort: { limit: true } };
+    pushActivity(t, 'kb_ask', question, 'server', 2000, true);
+    return undefined;
+  });
+  return out.abort ?? { ok: true };
 }
 
 // ── Helper procedures ─────────────────────────────────────────────────────────
@@ -921,8 +992,9 @@ export async function setStage(t, stage, user) {
 export async function finishTicket(t, stage, user) {
   let closedNow = false;
   const out = await mutateTicket(t.id, (x) => {
-    // Open, or a failed grade being retried. A graded or dismissed ticket cannot be graded again.
-    if (x.status !== 'open' && x.status !== 'grade_failed') return { abort: { error: 'This ticket has already been finished.', status: 409 } };
+    // Open, or a failed grade being retried by an admin. A graded or dismissed ticket cannot be graded again.
+    const retry = x.status === 'grade_failed' && user.role === 'admin';
+    if (x.status !== 'open' && !retry) return { abort: { error: 'This ticket has already been finished.', status: 409 } };
     closedNow = x.status === 'open';
     if (x.status === 'open') {
       if (!traineeWrote(x)) return { abort: { error: 'Reply to the customer before finishing this ticket.', status: 400 } };
@@ -946,10 +1018,19 @@ export async function finishTicket(t, stage, user) {
 
 // Admins retry an evaluation that failed. Trainees never see evaluations.
 export async function regradeTicket(id, user) {
+  await recoverStaleGrading();
   const t = await load(Number(id));
   if (!t) return { error: 'Ticket not found.', status: 404 };
   if (t.status !== 'grade_failed') return { error: 'Only a failed evaluation can be retried.', status: 409 };
   return finishTicket(t, null, user);
+}
+
+// A grading run can die with its serverless function, leaving the ticket 'grading' for good. The
+// trainee's own polls recover their tickets; this recovers everyone's, for the admin pages.
+export async function recoverStaleGrading() {
+  const before = new Date(Date.now() - GRADING_STUCK_MS).toISOString();
+  const rows = await db.all("SELECT id FROM tickets WHERE status='grading' AND updated_at<?", before);
+  for (const r of rows) await markGradeFailed(Number(r.id), 'The evaluation was interrupted. Please retry.');
 }
 
 async function runGrading(ticketId) {
@@ -1004,6 +1085,8 @@ async function sendFollowUp(ticketId, lastId) {
     if (!scenario) throw new Error('scenario');
     raw = await writeCustomerMessage({
       system: customerSystem(t, scenario, t.ctx),
+      account: t.account,
+      lastTraineeText: lastTraineeText(t.conversation),
       messages: [...aiHistory(t.conversation), { role: 'user', content: `(The agent has not replied for about ${minutes} minutes. Send one short follow-up in character, in your language. Do not add new facts.)` }],
       mockText: canned,
       lang: t.lang,
@@ -1108,6 +1191,7 @@ function resultRow(t) {
 }
 
 export async function traineeResults(userId) {
+  await recoverStaleGrading();
   const rows = await db.all("SELECT t.*, (SELECT COUNT(*) FROM review_comments c WHERE c.ticket_id=t.id) AS comments FROM tickets t WHERE t.user_id=? AND t.status<>'creating' ORDER BY t.id DESC", userId);
   return rows.map((r) => ({ ...resultRow(parse(r)), comments: Number(r.comments) }));
 }
@@ -1143,6 +1227,7 @@ export async function ticketComments(ticketId) {
 }
 
 export async function adminTicketList(limit = 150) {
+  await recoverStaleGrading();
   const rows = await db.all(
     `SELECT t.*, u.username, u.display_name, (SELECT COUNT(*) FROM review_comments c WHERE c.ticket_id=t.id) AS comments
      FROM tickets t JOIN users u ON u.id=t.user_id WHERE t.status NOT IN ('creating') ORDER BY t.id DESC LIMIT ?`,
@@ -1152,6 +1237,7 @@ export async function adminTicketList(limit = 150) {
 }
 
 export async function reviewTicket(ref) {
+  await recoverStaleGrading();
   const row = await db.get('SELECT t.*, u.username, u.display_name FROM tickets t JOIN users u ON u.id=t.user_id WHERE t.ref=?', String(ref));
   if (!row) return null;
   const t = parse(row);

@@ -9,7 +9,7 @@
 import { AREAS, COMPLIANCE, frameworkText, gradeBand } from '../content/quality-framework.js';
 import { fullKbText, articleBySlug, articleToText } from '../content/articles.js';
 import { MOODS } from '../content/scenarios.js';
-import { gradeTurn } from './ai.js';
+import { AiError, gradeTurn } from './ai.js';
 
 const areaKeys = AREAS.map((a) => a.key);
 const complianceKeys = COMPLIANCE.map((c) => c.key);
@@ -158,6 +158,10 @@ OUTPUT TEXT
 - coaching: one or two practical sentences to the trainee, in English, on what to do differently or keep doing.
 - summary: 2 to 3 sentences in English, addressed to the trainee, about the outcome and the main point to work on.
 - model_reply: the single reply a strong agent would have sent as the key resolution message, in the customer's language, in this customer's context, following the knowledge base.
+
+OUTPUT FORMAT
+Reply with one JSON object and nothing else: no code fence, no text before or after it. It must match this JSON Schema exactly, with every required field, the property names as written, and only the enum values listed. areas has one entry per area key and compliance one entry per compliance key from the quality form.
+${JSON.stringify(EVALUATION_SCHEMA)}
 
 ${frameworkText()}
 
@@ -447,7 +451,7 @@ export function scoreEvaluation(raw) {
   };
 }
 
-function mockVerdict({ scenario, ctx, activity, conversation }) {
+export function mockVerdict({ scenario, ctx, activity, conversation }) {
   const agentMsgs = conversation.filter((m) => m.role === 'agent').length;
   const looked = activity.some((a) => ['tab_open', 'order_open', 'kb_open'].includes(a.type));
   const ok = (coaching, pass = true) => ({
@@ -482,10 +486,70 @@ function mockVerdict({ scenario, ctx, activity, conversation }) {
   };
 }
 
+// Where a reply does not match a JSON Schema: missing or extra fields, wrong types, values outside an
+// enum. Covers the parts of JSON Schema that EVALUATION_SCHEMA uses. An empty list means it matches.
+export function shapeProblems(value, schema = EVALUATION_SCHEMA, at = 'evaluation', out = []) {
+  if (out.length >= 15) return out;
+  const kind = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
+  if (schema.type && kind !== schema.type) {
+    out.push(`${at} should be ${schema.type}, got ${kind}`);
+    return out;
+  }
+  if (schema.enum && !schema.enum.includes(value)) out.push(`${at} must be one of ${schema.enum.join(', ')}`);
+  if (schema.type === 'array' && schema.items) value.forEach((v, i) => shapeProblems(v, schema.items, `${at}[${i}]`, out));
+  if (schema.type === 'object') {
+    for (const k of schema.required ?? []) if (!(k in value)) out.push(`${at}.${k} is missing`);
+    for (const [k, v] of Object.entries(value)) {
+      if (schema.properties?.[k]) shapeProblems(v, schema.properties[k], `${at}.${k}`, out);
+      else if (schema.additionalProperties === false) out.push(`${at}.${k} is not an allowed field`);
+    }
+  }
+  return out;
+}
+
+// One grading turn whose reply matches the schema. A reply in the wrong shape gets one correction
+// turn. If that is still wrong, the evaluation fails and can be retried, instead of a wrong shape
+// silently scoring every area as failed.
+// Hosted grading runs inside a function limited to 300 seconds. Extra turns are only started while
+// there is still time for them, so a slow run keeps a good first evaluation instead of being cut off.
+const SHAPE_RETRY_BEFORE_MS = 170000;
+const CORRECTION_BEFORE_MS = 110000;
+
+async function gradeInShape(user, mock, startedAt = Date.now()) {
+  let first;
+  let problems;
+  try {
+    first = await gradeTurn({ staticSystem: STATIC_SYSTEM, user, mock });
+    problems = shapeProblems(first);
+  } catch (err) {
+    // Not valid JSON at all: ask once more with the broken reply in front of the grader.
+    if (!(err instanceof AiError) || err.code !== 'parse') throw err;
+    first = err.rawText ?? '';
+    problems = ['the reply was not one valid JSON object (check quotes and commas, and add no text around it)'];
+  }
+  if (!problems.length) return first;
+  console.warn('[grader] reply did not match the schema:', problems.slice(0, 5).join('; '));
+  if (Date.now() - startedAt > SHAPE_RETRY_BEFORE_MS) throw new AiError('The evaluation could not be read. Please retry.', 'shape');
+  const retry = `${user}
+
+<your_previous_reply>
+${jsonLine(first)}
+</your_previous_reply>
+
+Your previous reply did not match the required JSON Schema:
+${problems.map((p) => `- ${p}`).join('\n')}
+
+Return the complete evaluation again as one JSON object that matches the schema exactly.`;
+  const second = await gradeTurn({ staticSystem: STATIC_SYSTEM, user: retry, mock });
+  if (shapeProblems(second).length) throw new AiError('The evaluation could not be read. Please retry.', 'shape');
+  return second;
+}
+
 export async function gradeTicket(args) {
   const record = buildRecord(args);
   const mock = mockVerdict(args);
-  let raw = await gradeTurn({ staticSystem: STATIC_SYSTEM, user: record, schema: EVALUATION_SCHEMA, mock });
+  const startedAt = Date.now();
+  let raw = await gradeInShape(record, mock, startedAt);
   const rec = { ...args };
   const failProblems = (r) => {
     const failing = [...AREAS.map((a) => ['areas', a]), ...COMPLIANCE.map((c) => ['compliance', c])].filter(([g, d]) => r[g]?.[d.key]?.verdict === 'fail').map(([g, d]) => `${g}.${d.key}`);
@@ -493,7 +557,7 @@ export async function gradeTicket(args) {
   };
   let problems = failProblems(raw);
   let reviewNotes = [];
-  if (problems.length) {
+  if (problems.length && Date.now() - startedAt < CORRECTION_BEFORE_MS) {
     // One correction round: the grader sees its own evaluation and exactly what was wrong with it.
     console.warn('[grader] correcting evaluation:', problems.length, 'problem(s)');
     const correction = `${record}
@@ -507,7 +571,7 @@ ${problems.map((p) => `- ${p}`).join('\n')}
 
 Read the record again and return the full corrected evaluation. Keep every verdict the record supports, fix the rest.`;
     try {
-      raw = await gradeTurn({ staticSystem: STATIC_SYSTEM, user: correction, schema: EVALUATION_SCHEMA, mock });
+      raw = await gradeInShape(correction, mock, startedAt);
     } catch (err) {
       console.warn('[grader] correction failed, keeping the first evaluation:', err?.code ?? err?.name ?? 'error');
     }

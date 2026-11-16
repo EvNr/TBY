@@ -4,6 +4,7 @@
 
 import { MOODS } from '../content/scenarios.js';
 import { customerTurn, AiError } from './ai.js';
+import { PERSONAS } from '../content/kit.js';
 
 export const END_TOKEN = '[END]';
 const DAY = 86400000;
@@ -75,7 +76,7 @@ export function customerSystem(t, scenario, ctx) {
       ? `You have this document. Send it ONLY after the agent asks for proof or a document, by including this exact line in your message: [Attachment: ${proof.split(' (')[0]}]. It shows: ${proof}`
       : 'You have no documents. If the agent asks for one, say you do not have it. Never write an attachment line.';
   const lengthRule = email
-    ? 'This is one email, and you will not write again. The first line must be exactly "Subject: " followed by a short subject in your language. Then a blank line, a greeting, 3 to 6 sentences that explain your issue with what you know, and a sign-off with your first name.'
+    ? 'This is one email, and you will not write again. The first line must be exactly "Subject: " followed by a short subject in your language. Then a blank line, a greeting, 3 to 6 sentences that explain your issue with what you know, and a short sign-off such as "Thanks", without your name.'
     : 'Keep each message short, usually 1 or 2 sentences, never more than 3, like real chat from a phone.';
   return `You are playing a real customer of Tabby, a Saudi pay-in-4 app, contacting customer support ${email ? 'by email' : 'through the in-app chat'}. Stay in character the whole time. The person you talk to is a support agent.
 
@@ -106,6 +107,7 @@ HOW YOU WRITE
 - ${lengthRule}
 - Write like a real person typing to support, not like an assistant: no bullet points, no numbered lists, no headings, no bold, no emojis, no "Certainly", no "I understand your point", no repeating back what the agent said.
 - Say hello only in your first message, if at all. Do not thank the agent in every message.
+- Never introduce yourself: do not say your name, phone number, email or ID. The agent already sees your account. Give one of them only if the agent asks for it.
 - Answer what the agent asked. If they asked several things, answer the ones you know in one message and say which you do not know.
 - If the agent kept you waiting, a note in brackets before their message says how long. React to it only the way your personality would.
 
@@ -189,8 +191,26 @@ export function allowedNumbers(texts) {
   return set;
 }
 
+// The customer's own first and last name, in Latin and Arabic script, to catch a draft where they
+// introduce themselves.
+export function ownNames(account) {
+  const parts = String(account?.customer?.name ?? '').split(/\s+/).filter((p) => p.length >= 3);
+  if (!parts.length) return [];
+  const persona = PERSONAS.find((p) => p.first.toUpperCase() === parts[0].toUpperCase());
+  return [parts[0], parts[parts.length - 1], ...(persona ? [persona.arFirst, persona.arLast] : [])].filter(Boolean);
+}
+
+// Did the trainee just ask for the customer's own name, contact details or identity? Then giving
+// them is the right answer. Read from the trainee's own last message, never an automated one.
+export const ASKS_IDENTITY = /\b(your|full|first|last|registered) name\b|\bconfirm (your|the)\b|\b(e-?mail|phone|mobile|iqama|national id|id number|identity|verify|verification)\b|\bwho (am i|is this)\b|اسمك|الاسم|إيميل|ايميل|بريد|جوال|رقمك|هويت|هوية|تحقق/i;
+
+const AR = /[\u0600-\u06FF]/;
+// An Arabic name counts only with a self-reference in front, because many names are also words:
+// "تركي" is Turkish, "ريم" a gazelle.
+const AR_SELF = '(اسمي|أنا|انا|معك|معاك|هذا|هذي)';
+
 // Problems with one draft. A hard problem means the draft is never shown.
-export function checkDraft(text, { lang, channel, allowed, opening = false }) {
+export function checkDraft(text, { lang, channel, allowed, opening = false, ownNames = [], nameAsked = false }) {
   const problems = [];
   const body = String(text ?? '').split(END_TOKEN).join('').trim();
   if (!body) return [{ code: 'empty', hard: true, msg: 'The message was empty.' }];
@@ -202,6 +222,20 @@ export function checkDraft(text, { lang, channel, allowed, opening = false }) {
   const compact = words.replace(/(\d)[\s-](?=\d)/g, '$1');
   const invented = numbersIn(compact).filter((n) => n >= 10 && !allowed.has(Math.round(n * 100)));
   if (invented.length) problems.push({ code: 'invented_number', hard: true, msg: `It used numbers that are not in your facts and that the agent never wrote: ${[...new Set(invented)].join(', ')}. Only use numbers you were given.` });
+  // The agent sees the customer's name in the CRM, so a customer never introduces themselves. Email
+  // addresses are left out, because they contain the name and are fine to give when asked.
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const noEmail = words.replace(/\S+@\S+/g, ' ');
+  const saysName = ownNames.some((n) =>
+    AR.test(n)
+      ? new RegExp(`(^|[^\\p{L}])${AR_SELF}\\s+${esc(n)}($|[^\\p{L}])`, 'u').test(noEmail)
+      : new RegExp(`(^|[^\\p{L}])${esc(n)}($|[^\\p{L}])`, 'iu').test(noEmail),
+  );
+  // "my name is Sara" or "اسمي ..." standing alone, but not "my name is on the card" or "باسمي" (in my name).
+  const intro = /\bmy name is (?!(on|not|under|in|still|wrong|spelled)\b)\S/i.test(noEmail) || /(^|[^\p{L}])اسمي\s+\p{L}/u.test(noEmail);
+  if (!nameAsked && (saysName || intro)) {
+    problems.push({ code: 'introduced', hard: false, msg: 'It introduced you by name. Never say your name: the agent already sees your account.' });
+  }
   if (channel === 'email') {
     if (opening && !/^subject\s*:/i.test(body)) problems.push({ code: 'format', hard: false, msg: 'An email must start with "Subject: ".' });
   } else {
@@ -211,26 +245,53 @@ export function checkDraft(text, { lang, channel, allowed, opening = false }) {
   return problems;
 }
 
+// A draft without the sentences where the customer introduces themselves, or null if nothing is left.
+function dropIntro(draft, opts) {
+  const kept = String(draft).split(/(?<=[.!?؟،\n])\s+/).filter((part) => !checkDraft(part, { ...opts, allowed: new Set(), lang: null }).some((p) => p.code === 'introduced'));
+  const out = kept.join(' ').trim();
+  return out || null;
+}
+
 const plain = (s) => s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/^\s*(?:[-*•]|\d+[.)]|#{1,6})\s+/gm, '');
 
 // Writes one customer message and checks it. Retries once with the problems spelled out.
 // onFail 'fallback' shows mockText when both drafts break a hard rule (an opening or a chase line,
 // which are neutral). onFail 'throw' reports the reply as failed, so a reply is never faked.
-export async function writeCustomerMessage({ system, messages, mockText, lang, channel, opening = false, extraAllowed = [], onFail = 'fallback' }) {
+// lastTraineeText: the trainee's own last message (not an automated one), to know whether they
+// asked for the customer's name or details.
+export async function writeCustomerMessage({ system, messages, mockText, lang, channel, opening = false, extraAllowed = [], onFail = 'fallback', account = null, lastTraineeText = '' }) {
   const allowed = allowedNumbers([system, ...messages.map((m) => m.content), ...extraAllowed]);
-  const opts = { lang, channel, allowed, opening };
-  const first = await customerTurn({ system, messages, mockText });
+  const opts = { lang, channel, allowed, opening, ownNames: ownNames(account), nameAsked: ASKS_IDENTITY.test(lastTraineeText) };
+  const turn = async (msgs) => {
+    try {
+      return await customerTurn({ system, messages: msgs, mockText });
+    } catch (err) {
+      if (err instanceof AiError && ['refusal', 'empty'].includes(err.code)) {
+        if (onFail === 'fallback') return mockText;
+        throw new AiError('The customer could not reply. Write again to continue.', err.code);
+      }
+      throw err;
+    }
+  };
+  const first = await turn(messages);
   const p1 = checkDraft(first, opts);
   if (!p1.length) return first;
   const note = `(Your last draft could not be sent: ${p1.map((p) => p.msg).join(' ')} Write your message again and follow every rule.)`;
   const last = messages[messages.length - 1];
   const retry = last?.role === 'user' ? [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n${note}` }] : [...messages, { role: 'user', content: note }];
-  const second = await customerTurn({ system, messages: retry, mockText });
+  const second = await turn(retry);
   const p2 = checkDraft(second, opts);
   if (!p2.length) return second;
   console.warn('[customer] drafts rejected:', [...new Set([...p1, ...p2].map((p) => p.code))].join(','));
-  if (!p2.some((p) => p.hard)) return plain(second);
-  if (!p1.some((p) => p.hard)) return plain(first);
+  // A draft is shown only without hard problems and without the customer introducing themselves.
+  const ok = (p) => !p.some((x) => x.hard || x.code === 'introduced');
+  if (ok(p2)) return plain(second);
+  if (ok(p1)) return plain(first);
+  for (const [draft, p] of [[second, p2], [first, p1]]) {
+    if (p.some((x) => x.hard)) continue;
+    const cut = dropIntro(draft, opts);
+    if (cut && ok(checkDraft(cut, opts))) return plain(cut);
+  }
   // Both drafts broke a hard rule. Never show an invented fact or a made-up answer.
   if (onFail === 'throw') throw new AiError('The customer could not reply. Write again to continue.', 'guard');
   return mockText;

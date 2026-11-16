@@ -508,7 +508,7 @@ function HomePage({ tree }) {
   );
 }
 
-export default function Kb({ onSignedOut }) {
+export default function Kb({ user, onSignedOut }) {
   const [tree, setTree] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [lang, setLang] = useState(readSavedLang);
@@ -535,7 +535,7 @@ export default function Kb({ onSignedOut }) {
         <Route path="article/:slug" element={<ArticlePage tree={tree} />} />
         <Route path="*" element={<Navigate to="/kb" replace />} />
       </Routes>
-      <TourHost page="kb" steps={KB_TOUR} ready={Boolean(tree)} />
+      <TourHost page="kb" steps={KB_TOUR} ready={Boolean(tree)} isAdmin={user?.role === 'admin'} />
 
     </Box>
     </LangContext.Provider>

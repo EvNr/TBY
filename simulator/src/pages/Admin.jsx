@@ -70,13 +70,14 @@ function CredentialsDialog({ creds, onClose }) {
 function AddTraineesDialog({ open, onClose, onCreated }) {
   const [names, setNames] = useState('');
   const [cohort, setCohort] = useState('');
+  const [quota, setQuota] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function submit() {
     setBusy(true);
     setError('');
     try {
-      const d = await api.post('/api/admin/trainees', { names: names.split('\n'), cohort });
+      const d = await api.post('/api/admin/trainees', { names: names.split('\n'), cohort, ticketQuota: quota.trim() });
       setNames('');
       onCreated(d.created);
     } catch (err) {
@@ -92,7 +93,16 @@ function AddTraineesDialog({ open, onClose, onCreated }) {
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
         <Typography sx={{ fontSize: 14, color: c.label, mb: 2 }}>Trainees sign in with a username and access code. No email address or Tabby account is needed.</Typography>
         <TextField label="Trainee names, one per line" multiline minRows={4} fullWidth value={names} onChange={(e) => setNames(e.target.value)} sx={{ mb: 2 }} />
-        <TextField label="Cohort (optional)" fullWidth value={cohort} onChange={(e) => setCohort(e.target.value)} />
+        <TextField label="Cohort (optional)" fullWidth value={cohort} onChange={(e) => setCohort(e.target.value)} sx={{ mb: 2 }} />
+        <TextField
+          label="Tickets each trainee receives (optional)"
+          type="number"
+          fullWidth
+          value={quota}
+          onChange={(e) => setQuota(e.target.value)}
+          helperText="For example 10. They arrive one by one like real customers, then stop. Leave empty for no limit."
+          slotProps={{ htmlInput: { min: 1, max: 500 } }}
+        />
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
         <Button onClick={onClose} sx={{ color: c.text }}>Cancel</Button>
@@ -253,6 +263,39 @@ function TicketsPanel() {
   );
 }
 
+// The ticket limit of one trainee, edited in place. Empty means no limit besides the daily one.
+function QuotaCell({ trainee, onSaved, onError }) {
+  const [value, setValue] = useState(trainee.ticketQuota ?? '');
+  const [busy, setBusy] = useState(false);
+  const changed = String(value) !== String(trainee.ticketQuota ?? '');
+  async function save() {
+    setBusy(true);
+    try {
+      await api.post(`/api/admin/trainees/${trainee.id}/quota`, { ticketQuota: String(value).trim() });
+      onSaved();
+    } catch (err) {
+      onError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+      <TextField
+        size="small"
+        type="number"
+        placeholder="None"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => e.key === 'Enter' && changed && save()}
+        slotProps={{ htmlInput: { min: 1, max: 500, 'aria-label': `Ticket limit for ${trainee.displayName}` } }}
+        sx={{ width: 84 }}
+      />
+      {changed && <Button size="small" disabled={busy} onClick={save}>Save</Button>}
+    </Box>
+  );
+}
+
 function TraineesPanel() {
   const [rows, setRows] = useState(null);
   const [adding, setAdding] = useState(false);
@@ -296,7 +339,7 @@ function TraineesPanel() {
         <TableContainer>
           <Table size="small">
             <TableHead>
-              <TableRow><TableCell>Name</TableCell><TableCell>Username</TableCell><TableCell>Cohort</TableCell><TableCell>Last active</TableCell><TableCell align="right">Tickets</TableCell><TableCell align="right">Avg score</TableCell><TableCell align="right">At once</TableCell><TableCell>Access</TableCell><TableCell align="right">Actions</TableCell></TableRow>
+              <TableRow><TableCell>Name</TableCell><TableCell>Username</TableCell><TableCell>Cohort</TableCell><TableCell>Last active</TableCell><TableCell align="right">Tickets received</TableCell><TableCell align="right">Avg score</TableCell><TableCell>Ticket limit</TableCell><TableCell>Access</TableCell><TableCell align="right">Actions</TableCell></TableRow>
             </TableHead>
             <TableBody>
               {rows.map((t) => (
@@ -307,7 +350,7 @@ function TraineesPanel() {
                   <TableCell>{t.lastActiveAt ? fmtDmyTime(t.lastActiveAt) : 'Never'}</TableCell>
                   <TableCell align="right">{t.tickets}</TableCell>
                   <TableCell align="right">{t.avgScore ?? '—'}</TableCell>
-                  <TableCell align="right">{t.level ?? 1}</TableCell>
+                  <TableCell><QuotaCell trainee={t} onSaved={load} onError={setError} /></TableCell>
                   <TableCell>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                       <Switch size="small" color="success" checked={t.status === 'active'} slotProps={{ input: { 'aria-label': `Access for ${t.displayName}` } }} onChange={(e) => toggle(t, e.target.checked)} />

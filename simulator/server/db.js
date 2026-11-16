@@ -15,7 +15,7 @@ export const isHosted = () => Boolean(process.env.DATABASE_URL || process.env.PO
 // Bump when the schema changes, so a hosted database re-runs the statements on its next cold start.
 // They are all IF NOT EXISTS, so a new column on an existing table also needs an
 // ALTER TABLE ... ADD COLUMN IF NOT EXISTS added to the list for Postgres.
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const toDollar = (sql) => {
   let n = 0;
@@ -117,6 +117,8 @@ const TABLES = (idColumn, realType) => [
     secret_hash TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
     cohort TEXT NOT NULL DEFAULT '',
+    ticket_quota INTEGER,
+    arrival_claim TEXT,
     created_at TEXT NOT NULL,
     last_active_at TEXT
   )`,
@@ -215,24 +217,37 @@ async function upgradeOldSqlite(d) {
     await d.run("UPDATE tickets SET score=json_extract(evaluation_json,'$.score') WHERE evaluation_json IS NOT NULL", []);
   }
   if (!columns.includes('ref')) await d.run('ALTER TABLE tickets ADD COLUMN ref TEXT', []);
+  const userColumns = (await d.all('PRAGMA table_info(users)', [])).map((c) => c.name);
+  if (!userColumns.includes('ticket_quota')) await d.run('ALTER TABLE users ADD COLUMN ticket_quota INTEGER', []);
+  if (!userColumns.includes('arrival_claim')) await d.run('ALTER TABLE users ADD COLUMN arrival_claim TEXT', []);
   await d.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_ref ON tickets(ref)', []);
 }
 
 // Every ticket has a unique id for links, like the real CRM. Tickets made before this get one now.
-async function backfillTicketRefs(d) {
+export async function backfillTicketRefs(d) {
   const missing = await d.all('SELECT id FROM tickets WHERE ref IS NULL', []);
   for (const r of missing) await d.run('UPDATE tickets SET ref=? WHERE id=? AND ref IS NULL', [randomUUID(), r.id]);
 }
 
 // Postgres only: SQLite cannot add a column with IF NOT EXISTS, so upgradeOldSqlite does it there.
-const POSTGRES_UPGRADES = ['ALTER TABLE tickets ADD COLUMN IF NOT EXISTS ref TEXT', 'CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_ref ON tickets(ref)'];
+const POSTGRES_UPGRADES = [
+  'ALTER TABLE tickets ADD COLUMN IF NOT EXISTS ref TEXT',
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_ref ON tickets(ref)',
+  // How many tickets a trainee receives in total. Empty means no limit besides the daily one.
+  'ALTER TABLE users ADD COLUMN IF NOT EXISTS ticket_quota INTEGER',
+  // Until when the next ticket arrival is claimed, so two polls never both deliver one.
+  'ALTER TABLE users ADD COLUMN IF NOT EXISTS arrival_claim TEXT',
+];
+
+// Every statement a Postgres database runs, in order. Exported for the migration test.
+export const postgresStatements = () => [...TABLES('BIGSERIAL PRIMARY KEY', 'DOUBLE PRECISION'), ...POSTGRES_UPGRADES];
 
 let driverPromise = null;
 function driver() {
   if (!driverPromise) {
     driverPromise = (async () => {
       const d = process.env.TBY_TEST_DB === 'pglite' ? await openPglite() : isHosted() ? await openPostgres() : await openSqlite();
-      const tables = d.kind === 'sqlite' ? TABLES('INTEGER PRIMARY KEY AUTOINCREMENT', 'REAL') : [...TABLES('BIGSERIAL PRIMARY KEY', 'DOUBLE PRECISION'), ...POSTGRES_UPGRADES];
+      const tables = d.kind === 'sqlite' ? TABLES('INTEGER PRIMARY KEY AUTOINCREMENT', 'REAL') : postgresStatements();
       try {
         await d.migrate(tables);
         if (d.kind === 'sqlite') await upgradeOldSqlite(d);

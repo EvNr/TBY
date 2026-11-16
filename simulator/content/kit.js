@@ -21,17 +21,19 @@ export const MERCHANTS = {
   lamsa: { name: 'Lamsa Home', initial: 'L', disputable: true, blacklisted: true },
 };
 
+// arFirst and arLast are how an Arabic-speaking customer would write the name, so a draft where the
+// customer introduces themselves in Arabic is caught too (see ownNames in server/customer.js).
 export const PERSONAS = [
-  { first: 'Layan', middle: 'Khalid', last: 'Alharbi', g: 'Female' },
-  { first: 'Turki', middle: 'Saad', last: 'Alotaibi', g: 'Male' },
-  { first: 'Reem', middle: 'Fahad', last: 'Alqahtani', g: 'Female' },
-  { first: 'Majed', middle: 'Nasser', last: 'Alghamdi', g: 'Male' },
-  { first: 'Hessa', middle: 'Omar', last: 'Alshehri', g: 'Female' },
-  { first: 'Bandar', middle: 'Ali', last: 'Aldosari', g: 'Male' },
-  { first: 'Jawaher', middle: 'Saleh', last: 'Alzahrani', g: 'Female' },
-  { first: 'Rakan', middle: 'Abdullah', last: 'Almutairi', g: 'Male' },
-  { first: 'Shahad', middle: 'Yousef', last: 'Alanazi', g: 'Female' },
-  { first: 'Waleed', middle: 'Hamad', last: 'Alsubaie', g: 'Male' },
+  { first: 'Layan', middle: 'Khalid', last: 'Alharbi', g: 'Female', arFirst: 'ليان', arLast: 'الحربي' },
+  { first: 'Turki', middle: 'Saad', last: 'Alotaibi', g: 'Male', arFirst: 'تركي', arLast: 'العتيبي' },
+  { first: 'Reem', middle: 'Fahad', last: 'Alqahtani', g: 'Female', arFirst: 'ريم', arLast: 'القحطاني' },
+  { first: 'Majed', middle: 'Nasser', last: 'Alghamdi', g: 'Male', arFirst: 'ماجد', arLast: 'الغامدي' },
+  { first: 'Hessa', middle: 'Omar', last: 'Alshehri', g: 'Female', arFirst: 'حصة', arLast: 'الشهري' },
+  { first: 'Bandar', middle: 'Ali', last: 'Aldosari', g: 'Male', arFirst: 'بندر', arLast: 'الدوسري' },
+  { first: 'Jawaher', middle: 'Saleh', last: 'Alzahrani', g: 'Female', arFirst: 'جواهر', arLast: 'الزهراني' },
+  { first: 'Rakan', middle: 'Abdullah', last: 'Almutairi', g: 'Male', arFirst: 'راكان', arLast: 'المطيري' },
+  { first: 'Shahad', middle: 'Yousef', last: 'Alanazi', g: 'Female', arFirst: 'شهد', arLast: 'العنزي' },
+  { first: 'Waleed', middle: 'Hamad', last: 'Alsubaie', g: 'Male', arFirst: 'وليد', arLast: 'السبيعي' },
 ];
 
 export function makeKit(lang, gender) {

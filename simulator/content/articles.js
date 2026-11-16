@@ -26,7 +26,7 @@ const feeRows = T.extension.feeTable.map((r) => [
 
 
 // Values the CRM guide quotes, from the config and the CRM itself.
-const MAX_AT_ONCE = T.assignment.levels[T.assignment.levels.length - 1];
+const MAX_AT_ONCE = T.assignment.maxAtOnce;
 const FOLLOW_UP_MIN = Math.round(T.automation.followUpAfterSec / 60);
 // The CRM waiting timer turns orange and then red at these minutes. See TicketTimer in src/pages/Crm.jsx.
 const TIMER_ORANGE = 2;
@@ -55,7 +55,7 @@ export const ARTICLES = [
         items: ['You are new to the CRM.', 'You cannot find where to check something.', 'You are not sure how to finish a ticket.'],
       },
       h('How tickets reach you'),
-      p(`You do not pick tickets. They are assigned to you automatically, a few minutes apart. You start with one customer at a time, and you can handle up to **${MAX_AT_ONCE} at once** as your handling improves.`),
+      p(`You do not pick tickets. New customers keep arriving and are assigned to you automatically, a few minutes apart, up to **${MAX_AT_ONCE} at once**. When you finish a ticket, the next customer can arrive soon after.`),
       ul(
         'Each tab at the top is one customer. A red dot means a message you have not read yet.',
         'The bell shows how many tabs have unread messages. Click it to jump to the next one.',

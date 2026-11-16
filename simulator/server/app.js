@@ -4,7 +4,7 @@ import express from 'express';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { db, nowIso } from './db.js';
+import { db, nowIso, audit } from './db.js';
 import {
   COOKIE, ensureFirstAdmin, login, logout, readCookie, requireAuth, sessionUser, publicUser, createTrainee, setTraineeAccess,
   resetAccessCode, createAdmin, changeOwnPassword, setAdminAccess, resetAdminPassword, hasGeneratedAdminPassword,
@@ -12,8 +12,8 @@ import {
 import {
   addAgentMessage, clientTicket, createTicket, dismissTicket, extensionReasons, finishTicket, listOpenTickets,
   logClientActivity, logServerActivity, myGradedTicket, myResults, ownedTicket, runProcedure, setStage, traineeResults, adminTicket,
-  regradeTicket, traineeLevel, adminTicketList, reviewTicket, addReviewComment, deleteReviewComment,
-  demoTicket, manualAssessment, saveManualAssessment, calibrationReport,
+  regradeTicket, adminTicketList, reviewTicket, addReviewComment, deleteReviewComment,
+  demoTicket, manualAssessment, saveManualAssessment, calibrationReport, tourState, kbTicketFor, logKbAsk,
 } from './tickets.js';
 import { askKb, searchKb } from './kbassist.js';
 import { ARTICLES, CATEGORIES, articleBySlug } from '../content/articles.js';
@@ -23,6 +23,14 @@ import { AiError, aiSetupWarnings, usageReport } from './ai.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
+
+// A ticket limit from the admin: a whole number from 1 to 500, or empty for none. undefined means invalid.
+const QUOTA_ERROR = 'Enter a ticket limit from 1 to 500, or leave it empty for no limit.';
+function parseQuota(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 500 ? n : undefined;
+}
 
 const send = (res, r) => (r?.error ? res.status(r.status ?? 400).json({ error: r.error }) : res.json(r ?? { ok: true }));
 
@@ -115,7 +123,8 @@ export function buildApp() {
   app.post('/api/tickets/:id/active', anyUser, async (req, res) => {
     const t = await ticketParam(req, res);
     if (!t) return;
-    await db.run('UPDATE sessions SET active_ticket_id=? WHERE token_hash=?', t.id, req.user.token_hash);
+    // Only an open ticket can be in front, so Knowledge Hub use is always filed under live work.
+    if (t.status === 'open') await db.run('UPDATE sessions SET active_ticket_id=? WHERE token_hash=?', t.id, req.user.token_hash);
     res.json({ ok: true });
   });
   app.post('/api/tickets/:id/procedure', anyUser, async (req, res) => {
@@ -158,48 +167,54 @@ export function buildApp() {
   const refOk = (ref) => /^[0-9a-f-]{36}$/i.test(String(ref));
 
   // ── Guided tour ─────────────────────────────────────────────────────────────
-  // A trainee sees each page's tour on their first visit. On a later sign-in they are asked once
-  // whether to see it again. After that it is never offered.
+  // The first run of each page's tour is mandatory and cannot be skipped: it starts again until it
+  // is walked to the end (<page>_done). One extra, skippable run is allowed: at the end of the first
+  // run, or offered once on a later sign-in (<page>_offer). See tourState in tickets.js.
   const TOUR_PAGES = new Set(['crm', 'kb']);
+  const markTour = (req, page) => db.run(
+    `INSERT INTO tours (user_id, page, views, last_session, updated_at) VALUES (?,?,1,?,?)
+     ON CONFLICT (user_id, page) DO UPDATE SET views = tours.views + 1, updated_at = excluded.updated_at`,
+    req.user.id, page, req.user.token_hash, nowIso(),
+  );
+  const tourPage = (req, res) => {
+    if (TOUR_PAGES.has(req.params.page)) return req.params.page;
+    res.status(404).json({ error: 'Not found.' });
+    return null;
+  };
   app.get('/api/tour/:page', anyUser, async (req, res) => {
     if (!TOUR_PAGES.has(req.params.page) || req.user.role !== 'trainee') return res.json({ mode: 'none' });
-    const row = await db.get('SELECT views, last_session, updated_at FROM tours WHERE user_id=? AND page=?', req.user.id, req.params.page);
-    const views = row?.views ?? 0;
-    let mode = views === 0 ? 'auto' : views === 1 && row.last_session !== req.user.token_hash ? 'offer' : 'none';
-    // A CRM tour left halfway, for example by a page refresh, starts again: tickets wait for it.
-    if (req.params.page === 'crm' && views > 0 && mode !== 'offer') {
-      const done = await db.get("SELECT views FROM tours WHERE user_id=? AND page='crm_done'", req.user.id);
-      if (!done && Date.parse(row.updated_at) > Date.now() - 15 * 60000) mode = 'auto';
-    }
+    const st = await tourState(req.user.id, req.params.page);
+    const mode = !st.done ? 'auto' : !st.offered && st.doneSession !== req.user.token_hash ? 'offer' : 'none';
     res.json({ mode });
   });
-  // A sample ticket to show under the CRM tour before any real ticket has arrived.
+  // A sample ticket to show under the CRM tour, never stored.
   app.get('/api/tour/crm/practice', anyUser, (req, res) => {
     res.json({ ticket: demoTicket(req.user) });
   });
-  // The trainee finished or skipped the CRM tour. Tickets start arriving after this.
-  app.post('/api/tour/crm/done', anyUser, async (req, res) => {
-    if (req.user.role === 'trainee') {
-      await db.run(
-        `INSERT INTO tours (user_id, page, views, last_session, updated_at) VALUES (?, 'crm_done', 1, ?, ?)
-         ON CONFLICT (user_id, page) DO UPDATE SET updated_at = excluded.updated_at`,
-        req.user.id, req.user.token_hash, nowIso(),
-      );
-    }
+  // A run started. Kept for the record only: it decides nothing.
+  app.post('/api/tour/:page/seen', anyUser, async (req, res) => {
+    const page = tourPage(req, res);
+    if (!page) return;
+    if (req.user.role === 'trainee') await markTour(req, `${page}_start`);
     res.json({ ok: true });
   });
-  app.post('/api/tour/:page/seen', anyUser, async (req, res) => {
-    if (!TOUR_PAGES.has(req.params.page) || req.user.role !== 'trainee') return res.json({ ok: true });
-    await db.run(
-      `INSERT INTO tours (user_id, page, views, last_session, updated_at) VALUES (?,?,1,?,?)
-       ON CONFLICT (user_id, page) DO UPDATE SET views = tours.views + 1, last_session = excluded.last_session, updated_at = excluded.updated_at`,
-      req.user.id, req.params.page, req.user.token_hash, nowIso(),
-    );
+  // The first run was walked to the end. For the CRM, tickets start arriving after this.
+  app.post('/api/tour/:page/done', anyUser, async (req, res) => {
+    const page = tourPage(req, res);
+    if (!page) return;
+    if (req.user.role === 'trainee') await markTour(req, `${page}_done`);
+    res.json({ ok: true });
+  });
+  // The one extra run was used or declined.
+  app.post('/api/tour/:page/offered', anyUser, async (req, res) => {
+    const page = tourPage(req, res);
+    if (!page) return;
+    if (req.user.role === 'trainee') await markTour(req, `${page}_offer`);
     res.json({ ok: true });
   });
 
   // ── Knowledge base ──────────────────────────────────────────────────────────
-  const activeTicket = (req) => (req.user.active_ticket_id ? Number(req.user.active_ticket_id) : null);
+  const activeTicket = (req) => kbTicketFor(req.user);
   const kbLang = (req) => (req.query.lang === 'ar' ? 'ar' : 'en');
   const inLang = (a, lang) => (lang === 'ar' ? { ...a, ...ARTICLES_AR[a.slug] } : a);
   const categoryIn = (c, lang) => (lang === 'ar' ? { ...c, ...CATEGORIES_AR[c.slug] } : c);
@@ -212,7 +227,7 @@ export function buildApp() {
   app.get('/api/kb/search', anyUser, async (req, res) => {
     const q = String(req.query.q ?? '').trim().slice(0, 120);
     if (!q) return res.json({ results: [] });
-    const t = activeTicket(req);
+    const t = await activeTicket(req);
     if (t) await logServerActivity(t, 'kb_search', q);
     res.json({ results: searchKb(q, kbLang(req)) });
   });
@@ -221,12 +236,9 @@ export function buildApp() {
     const q = String(req.body?.q ?? '').trim().slice(0, 400);
     if (q.length < 3) return res.status(400).json({ error: 'Type a question first.' });
     const lang = req.body?.lang === 'ar' ? 'ar' : 'en';
-    const t = activeTicket(req);
-    if (t) {
-      const row = await db.get('SELECT activity_json FROM tickets WHERE id=?', t);
-      const asked = row ? JSON.parse(row.activity_json).filter((a) => a.type === 'kb_ask').length : 0;
-      if (asked >= TRAINING.simulator.maxKbQuestionsPerTicket) return res.status(429).json({ error: 'You have asked the most questions allowed on this ticket. Use search or browse the articles.' });
-      await logServerActivity(t, 'kb_ask', q);
+    const t = await activeTicket(req);
+    if (t && (await logKbAsk(t, q)).limit) {
+      return res.status(429).json({ error: 'You have asked the most questions allowed on this ticket. Use search or browse the articles.' });
     }
     try {
       res.json(await askKb(q, lang));
@@ -239,7 +251,7 @@ export function buildApp() {
     const source = articleBySlug(req.params.slug);
     if (!source) return res.status(404).json({ error: 'Article not found.' });
     const lang = kbLang(req);
-    const t = activeTicket(req);
+    const t = await activeTicket(req);
     if (t) await logServerActivity(t, 'kb_open', `${source.title}${lang === 'ar' ? ' (Arabic version)' : ''}`);
     res.json({
       article: {
@@ -250,7 +262,7 @@ export function buildApp() {
     });
   });
   app.post('/api/kb/article-search', anyUser, async (req, res) => {
-    const t = activeTicket(req);
+    const t = await activeTicket(req);
     const a = articleBySlug(String(req.body?.slug ?? ''));
     if (t && a) await logServerActivity(t, 'kb_article_search', `"${String(req.body?.q ?? '').slice(0, 120)}" in ${a.title}`);
     res.json({ ok: true });
@@ -263,7 +275,7 @@ export function buildApp() {
   });
   app.get('/api/admin/trainees', admin, async (req, res) => {
     const rows = await db.all(
-      `SELECT u.id, u.username, u.display_name AS "displayName", u.status, u.cohort, u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt",
+      `SELECT u.id, u.username, u.display_name AS "displayName", u.status, u.cohort, u.ticket_quota AS "ticketQuota", u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt",
               (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.status NOT IN ('creating','queued')) AS tickets,
               (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL) AS graded,
               (SELECT ROUND(AVG(t.score)) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL) AS "avgScore",
@@ -271,7 +283,6 @@ export function buildApp() {
        FROM users u WHERE u.role='trainee' ORDER BY u.id DESC`,
       nowIso(),
     );
-    for (const r of rows) r.level = (await traineeLevel(r.id)).capacity;
     res.json({ trainees: rows });
   });
   app.post('/api/admin/trainees', admin, async (req, res) => {
@@ -280,9 +291,20 @@ export function buildApp() {
       .filter(Boolean)
       .slice(0, 100);
     if (!names.length) return res.status(400).json({ error: 'Enter at least one name.' });
+    const quota = parseQuota(req.body?.ticketQuota);
+    if (quota === undefined) return res.status(400).json({ error: QUOTA_ERROR });
     const created = [];
-    for (const n of names) created.push(await createTrainee(n, req.body?.cohort, req.user.username));
+    for (const n of names) created.push(await createTrainee(n, req.body?.cohort, req.user.username, quota));
     res.json({ created });
+  });
+  // How many tickets a trainee receives in total. Empty means no limit besides the daily one.
+  app.post('/api/admin/trainees/:id/quota', admin, async (req, res) => {
+    const quota = parseQuota(req.body?.ticketQuota);
+    if (quota === undefined) return res.status(400).json({ error: QUOTA_ERROR });
+    const r = await db.run("UPDATE users SET ticket_quota=? WHERE id=? AND role='trainee'", quota, Number(req.params.id));
+    if (r.changes !== 1) return res.status(404).json({ error: 'Trainee not found.' });
+    await audit(req.user.username, 'set_ticket_limit', `${req.params.id}: ${quota ?? 'none'}`);
+    res.json({ ok: true, ticketQuota: quota });
   });
   app.post('/api/admin/trainees/:id/access', admin, async (req, res) => {
     const u = await setTraineeAccess(Number(req.params.id), Boolean(req.body?.active), req.user.username);
