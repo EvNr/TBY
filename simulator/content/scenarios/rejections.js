@@ -503,7 +503,7 @@ export default [
       return {
         purchases: [o.purchase],
         events,
-        patch: { collections: { currentOverdue: o.purchase.currentOverdue, overdueAmount: due, principal: due, totalOwed: due } },
+        patch: { collections: { currentOverdue: o.purchase.currentOverdue, overdueAmount: due } },
         ctx: { merchant: MERCHANTS.qamar, amount: 780, overdueMerchant: MERCHANTS.tala, overdueAmount: due, days: o.purchase.currentOverdue },
       };
     },

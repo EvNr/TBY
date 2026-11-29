@@ -154,6 +154,9 @@ function ProcedureForm({ form, ticket, reasons, onClose, onDone }) {
                     label={`${i.n} of ${purchase.installments.length}, due ${fmtDate(i.due)} (${i.status.toLowerCase()})`}
                   />
                 ))}
+                {purchase?.installments.some((i) => i.status === 'PAUSED') && (
+                  <Typography sx={{ fontSize: 13, color: c.label }}>Repayments on this order are paused while the dispute is reviewed.</Typography>
+                )}
               </Box>
               <TextField label="Reason" value={v.reason} onChange={(e) => set({ reason: e.target.value })} fullWidth />
             </>

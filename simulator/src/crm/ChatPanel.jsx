@@ -43,10 +43,10 @@ function Attachment({ name, description, ticketId }) {
           setOpen(true);
         }}
         onKeyDown={(e) => e.key === 'Enter' && setOpen(true)}
-        sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, bgcolor: '#fff', border: `1px solid ${c.line}`, borderRadius: 2, px: 1, py: 0.5, my: 0.5, fontSize: 13, cursor: 'pointer', '&:hover': { borderColor: c.purple } }}
+        sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, maxWidth: '100%', bgcolor: '#fff', border: `1px solid ${c.line}`, borderRadius: 2, px: 1, py: 0.5, my: 0.5, fontSize: 13, cursor: 'pointer', '&:hover': { borderColor: c.purple } }}
       >
         <DescriptionOutlined sx={{ fontSize: 18, color: c.purple }} />
-        <span dir="ltr">{name}</span>
+        <Box component="span" dir="ltr" sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>{name}</Box>
       </Box>
       <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="xs">
         <DialogTitle sx={{ fontWeight: 600, fontSize: 16 }} dir="ltr">{name}</DialogTitle>
@@ -104,7 +104,7 @@ function Bubble({ m, ticketId }) {
   );
 }
 
-export default function ChatPanel({ ticket, user, visible, onTicket, fullscreen, onToggleFullscreen }) {
+export default function ChatPanel({ ticket, user, visible, onTicket, fullscreen, onToggleFullscreen, simple = false }) {
   const [mode, setMode] = useState('chat');
   const [text, setText] = useState('');
   const isEmail = ticket.channel === 'email';
@@ -143,18 +143,31 @@ export default function ChatPanel({ ticket, user, visible, onTicket, fullscreen,
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%' }}>
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flex: 'none' }}>
-        <Box dir="auto" sx={{ bgcolor: c.card, borderRadius: '14px 14px 0 0', px: 2, py: 1.1, fontWeight: 600, fontSize: 14.5, maxWidth: '85%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <Box dir="auto" sx={{ bgcolor: c.card, borderRadius: '14px 14px 0 0', px: 2, py: 1.1, fontWeight: 600, fontSize: 14.5, flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {isEmail ? ticket.subject : 'Open session chat ticket General'}
         </Box>
-        <Tooltip title={fullscreen ? 'Show details' : 'Expand chat'} arrow>
-          <IconButton size="small" aria-label={fullscreen ? 'Show details' : 'Expand chat'} onClick={onToggleFullscreen} sx={{ color: c.label }}>
-            {fullscreen ? <FullscreenExitOutlined fontSize="small" /> : <FullscreenOutlined fontSize="small" />}
-          </IconButton>
-        </Tooltip>
+        <Box sx={{ display: 'flex', alignItems: 'center', flex: 'none', ml: 1 }}>
+          <Tooltip title={hideSystem ? 'Show system events' : 'Hide system events'} arrow>
+            <IconButton
+              size="small"
+              aria-label={hideSystem ? 'Show system events' : 'Hide system events'}
+              aria-pressed={hideSystem}
+              onClick={() => setHideSystem((h) => !h)}
+              sx={{ color: hideSystem ? c.purple : c.label, bgcolor: hideSystem ? c.agentBubble : 'transparent' }}
+            >
+              <TuneOutlined sx={{ fontSize: 18 }} />
+            </IconButton>
+          </Tooltip>
+          <Tooltip title={fullscreen ? 'Show details' : 'Expand chat'} arrow>
+            <IconButton size="small" aria-label={fullscreen ? 'Show details' : 'Expand chat'} onClick={onToggleFullscreen} sx={{ color: c.label }}>
+              {fullscreen ? <FullscreenExitOutlined fontSize="small" /> : <FullscreenOutlined fontSize="small" />}
+            </IconButton>
+          </Tooltip>
+        </Box>
       </Box>
       <Box data-tour="chat" sx={{ flex: 1, minHeight: 0, bgcolor: c.card, borderRadius: '0 14px 14px 14px', display: 'flex', flexDirection: 'column', p: 1.25, position: 'relative' }}>
         {ticket.handover && (
-          <Alert severity="info" sx={{ mb: 1, mr: 6, flex: 'none', fontSize: 13.5, maxHeight: '40%', overflowY: 'auto' }}>
+          <Alert severity="info" sx={{ mb: 1, flex: 'none', fontSize: 13.5, maxHeight: '40%', overflowY: 'auto', '@media (max-height:760px)': { maxHeight: '25%' } }}>
             <b>Handover from {ticket.handover.fromUser}.</b> The customer came back after the ticket was resolved. Read the summary, the earlier conversation and the internal notes before you reply.
             {ticket.handover.summary && (
               <Box dir="auto" sx={{ mt: 0.75 }}><b>Summary:</b> {ticket.handover.summary}</Box>
@@ -170,16 +183,6 @@ export default function ChatPanel({ ticket, user, visible, onTicket, fullscreen,
             })()}
           </Alert>
         )}
-        <Tooltip title={hideSystem ? 'Show system events' : 'Hide system events'} arrow>
-          <IconButton
-            size="small"
-            aria-label={hideSystem ? 'Show system events' : 'Hide system events'}
-            onClick={() => setHideSystem((h) => !h)}
-            sx={{ position: 'absolute', top: 14, right: 18, zIndex: 2, bgcolor: hideSystem ? c.agentBubble : '#fff', boxShadow: '0 2px 10px rgba(0,0,0,.1)', '&:hover': { bgcolor: '#fff' } }}
-          >
-            <TuneOutlined sx={{ fontSize: 18 }} />
-          </IconButton>
-        </Tooltip>
         <Box ref={scroller} sx={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
           <Box sx={{ mt: 'auto' }} />
           <Typography sx={{ textAlign: 'center', color: c.label, fontSize: 13.5, py: 1 }}>Today</Typography>
@@ -255,12 +258,17 @@ export default function ChatPanel({ ticket, user, visible, onTicket, fullscreen,
               }
             }}
             rows={3}
-            sx={{ width: '100%', border: 0, outline: 0, resize: 'none', bgcolor: 'transparent', font: 'inherit', fontSize: 14.5, color: c.text, px: 0.75, '&::placeholder': { color: c.label, opacity: 1 } }}
+            sx={{ width: '100%', border: 0, outline: 0, resize: 'none', bgcolor: 'transparent', font: 'inherit', fontSize: 14.5, color: c.text, px: 0.75, '&::placeholder': { color: c.label, opacity: 1 }, '@media (max-height:700px)': { height: 40 } }}
           />
-          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          {/* Without the icons, keep the row height so the composer does not jump when Send appears. */}
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: simple ? 36 : undefined }}>
             <Box>
-              <DecorIcon label="Attach file" icon={<AttachFile sx={{ fontSize: 20, transform: 'rotate(45deg)' }} />} />
-              <DecorIcon label="Writing assistant" icon={<AutoAwesomeOutlined sx={{ fontSize: 20 }} />} />
+              {!simple && (
+                <>
+                  <DecorIcon label="Attach file" icon={<AttachFile sx={{ fontSize: 20, transform: 'rotate(45deg)' }} />} />
+                  <DecorIcon label="Writing assistant" icon={<AutoAwesomeOutlined sx={{ fontSize: 20 }} />} />
+                </>
+              )}
             </Box>
             {text.trim() && !finished && (
               <IconButton aria-label="Send" onClick={send} sx={{ bgcolor: c.dark, color: '#fff', borderRadius: 2, width: 36, height: 36, '&:hover': { bgcolor: '#000' } }}>

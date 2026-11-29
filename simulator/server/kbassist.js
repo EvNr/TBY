@@ -49,8 +49,10 @@ const SYSTEM = `You help customer support agents in a training simulator find an
 
 RULES
 - Answer only from the knowledge base below. If it does not cover the question, say so in one sentence and name the closest article.
-- You cannot see any customer, account, order or ticket. Never decide what applies to a particular customer, and never write a reply to send to a customer. When the answer depends on the customer's situation, give the conditions from the article and say which CRM tab shows it: Products, an order tab, Events, Personal information, or Details.
-- Keep it short: at most 120 words. Plain text. Short lines starting with "- " are fine. No headings.
+- You cannot see any customer, account, order or ticket. Never decide what applies to a particular customer. When the answer depends on the customer's situation, give the conditions from the article and say which CRM tab shows it: Products, an order tab, Events, Personal information, or Details.
+- This is part of an assessment, so you explain rules; you do not handle the case. Answer only the question asked: the rule, fee, time frame, condition or procedure name. Never walk through a whole case from start to finish.
+- Never write a reply, template, wording or example message for the customer, even when asked. If asked, say in one sentence that you only explain what the articles say, then give the relevant rule.
+- Keep it short: at most 90 words. Plain text. Short lines starting with "- " are fine. No headings.
 - Answer in the language of the question: English, or Arabic if the question is in Arabic.
 - End with one line: "Articles: " followed by the exact titles of the articles you used, separated by "; ".
 
@@ -61,7 +63,7 @@ export async function askKb(question, lang) {
   const q = String(question ?? '').trim().slice(0, 400);
   const closest = closestArticles(q, lang);
   const mockText =
-    (lang === 'ar' ? 'الإجابة الآلية غير متاحة في وضع التجربة. هذه أقرب المقالات:' : 'AI answers are off in offline mode. These are the closest articles:') +
+    (lang === 'ar' ? 'الإجابة الآلية غير متاحة في وضع التجربة. هذه أقرب المقالات:' : 'Answers are not available offline. These are the closest articles:') +
     (closest.length ? '' : lang === 'ar' ? ' لا توجد نتائج.' : ' none found.');
   const raw = await assistTurn({ purpose: 'kb', system: SYSTEM, user: q, mockText });
   // Sources: the articles the answer names, by English or Arabic title, else the closest by keywords.

@@ -1,4 +1,5 @@
-// Admin: grant and remove trainee access, see results, manage admins, review training values.
+// Admin: grant and remove trainee access, build and assign assessments, see results, manage admins,
+// review training values.
 import React, { useCallback, useEffect, useState } from 'react';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
@@ -23,6 +24,7 @@ import Chip from '@mui/material/Chip';
 import Tooltip from '@mui/material/Tooltip';
 import IconButton from '@mui/material/IconButton';
 import LinearProgress from '@mui/material/LinearProgress';
+import MenuItem from '@mui/material/MenuItem';
 import PersonAddAltOutlined from '@mui/icons-material/PersonAddAltOutlined';
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined';
 import KeyOutlined from '@mui/icons-material/KeyOutlined';
@@ -31,6 +33,7 @@ import { api } from '../api.js';
 import { c } from '../theme.js';
 import { fmtDmyTime } from '../crm/common.jsx';
 import { Link as RouterLink } from 'react-router-dom';
+import AssessmentsPanel from './AssessmentsPanel.jsx';
 
 const card = { p: 2.5, borderRadius: 3.5 };
 const dark = { bgcolor: c.dark, '&:hover': { bgcolor: '#000' } };
@@ -71,13 +74,19 @@ function AddTraineesDialog({ open, onClose, onCreated }) {
   const [names, setNames] = useState('');
   const [cohort, setCohort] = useState('');
   const [quota, setQuota] = useState('');
+  const [assessmentId, setAssessmentId] = useState('');
+  const [ticketLang, setTicketLang] = useState('mixed');
+  const [assessments, setAssessments] = useState([]);
+  useEffect(() => {
+    if (open) api.get('/api/admin/assessments').then((d) => setAssessments(d.assessments)).catch(() => {});
+  }, [open]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function submit() {
     setBusy(true);
     setError('');
     try {
-      const d = await api.post('/api/admin/trainees', { names: names.split('\n'), cohort, ticketQuota: quota.trim() });
+      const d = await api.post('/api/admin/trainees', { names: names.split('\n'), cohort, ticketQuota: quota.trim(), assessmentId: assessmentId || null, ticketLang });
       setNames('');
       onCreated(d.created);
     } catch (err) {
@@ -95,12 +104,36 @@ function AddTraineesDialog({ open, onClose, onCreated }) {
         <TextField label="Trainee names, one per line" multiline minRows={4} fullWidth value={names} onChange={(e) => setNames(e.target.value)} sx={{ mb: 2 }} />
         <TextField label="Cohort (optional)" fullWidth value={cohort} onChange={(e) => setCohort(e.target.value)} sx={{ mb: 2 }} />
         <TextField
+          select
+          label="Assessment"
+          fullWidth
+          value={assessmentId}
+          onChange={(e) => setAssessmentId(e.target.value)}
+          helperText="The fixed set of tickets, time limit and tools. Without one, trainees get varied tickets, one at a time."
+          sx={{ mb: 2 }}
+        >
+          <MenuItem value="">None</MenuItem>
+          {assessments.map((a) => <MenuItem key={a.id} value={a.id}>{a.name}</MenuItem>)}
+        </TextField>
+        <TextField
+          select
+          label="Ticket language"
+          fullWidth
+          value={ticketLang}
+          onChange={(e) => setTicketLang(e.target.value)}
+          helperText="English only or Arabic only applies to every ticket, also those an assessment sets. Mixed is mostly English."
+          sx={{ mb: 2 }}
+        >
+          {TICKET_LANGS.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
+        </TextField>
+        <TextField
           label="Tickets each trainee receives (optional)"
+          disabled={Boolean(assessmentId)}
           type="number"
           fullWidth
           value={quota}
           onChange={(e) => setQuota(e.target.value)}
-          helperText="For example 10. They arrive one by one like real customers, then stop. Leave empty for no limit."
+          helperText={assessmentId ? 'Set by the assessment.' : 'For example 10. They arrive one by one like real customers, then stop. Leave empty for no limit.'}
           slotProps={{ htmlInput: { min: 1, max: 500 } }}
         />
       </DialogContent>
@@ -133,9 +166,15 @@ function TicketRows({ rows, showTrainee }) {
               </TableCell>
               <TableCell>{r.mood}</TableCell>
               <TableCell>{r.lang === 'ar' ? 'Arabic' : 'English'}, {r.channel === 'email' ? 'Email' : 'Chat'}</TableCell>
-              <TableCell>{r.status === 'open' ? <Chip size="small" label="Live" sx={{ bgcolor: c.greenBg, color: c.green, fontWeight: 600 }} /> : r.status === 'queued' ? 'Waiting for the customer' : r.stage}</TableCell>
+              <TableCell>
+                {r.status === 'open' ? <Chip size="small" label="Live" sx={{ bgcolor: c.greenBg, color: c.green, fontWeight: 600 }} /> : r.status === 'queued' ? 'Waiting for the customer' : r.stage}
+                {r.timeUp && <Typography sx={{ fontSize: 12.5, color: c.orange }}>Time ran out</Typography>}
+              </TableCell>
               <TableCell>{fmtDmyTime(r.openedAt)}</TableCell>
-              <TableCell align="right" sx={{ fontWeight: 600 }}>{r.score ?? '—'}</TableCell>
+              <TableCell align="right" sx={{ fontWeight: 600 }}>
+                {r.score ?? '—'}
+                {r.capped && <Typography sx={{ fontSize: 12, color: c.orange, fontWeight: 500 }}>capped</Typography>}
+              </TableCell>
               <TableCell align="right">{r.comments ?? '—'}</TableCell>
               <TableCell align="right"><Button size="small" component={RouterLink} to={`/admin/ticket/${r.ref}`}>Review</Button></TableCell>
             </TableRow>
@@ -263,6 +302,75 @@ function TicketsPanel() {
   );
 }
 
+// Which assessment a trainee takes. It cannot change once they have started.
+function AssessmentCell({ trainee, assessments, onSaved, onError }) {
+  const [busy, setBusy] = useState(false);
+  async function pick(value) {
+    setBusy(true);
+    try {
+      await api.post(`/api/admin/trainees/${trainee.id}/assessment`, { assessmentId: value || null });
+      onSaved();
+    } catch (err) {
+      onError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (trainee.startedAt) return <Typography sx={{ fontSize: 14 }}>{trainee.assessmentName ?? 'None'}</Typography>;
+  return (
+    <TextField
+      select
+      size="small"
+      value={trainee.assessmentId ?? ''}
+      disabled={busy}
+      onChange={(e) => pick(e.target.value)}
+      slotProps={{ htmlInput: { 'aria-label': `Assessment for ${trainee.displayName}` } }}
+      sx={{ minWidth: 150, maxWidth: 220 }}
+    >
+      <MenuItem value="">None</MenuItem>
+      {assessments.map((a) => <MenuItem key={a.id} value={a.id}>{a.name}</MenuItem>)}
+    </TextField>
+  );
+}
+
+const TICKET_LANGS = [['mixed', 'Mixed'], ['en', 'English only'], ['ar', 'Arabic only']];
+
+// Which language a trainee's tickets are in. Changes apply to the next ticket.
+function LanguageCell({ trainee, onSaved, onError }) {
+  const [busy, setBusy] = useState(false);
+  async function pick(value) {
+    setBusy(true);
+    try {
+      await api.post(`/api/admin/trainees/${trainee.id}/language`, { ticketLang: value });
+      onSaved();
+    } catch (err) {
+      onError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <TextField
+      select
+      size="small"
+      value={trainee.ticketLang ?? 'mixed'}
+      disabled={busy}
+      onChange={(e) => pick(e.target.value)}
+      slotProps={{ htmlInput: { 'aria-label': `Ticket language for ${trainee.displayName}` } }}
+      sx={{ minWidth: 130 }}
+    >
+      {TICKET_LANGS.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
+    </TextField>
+  );
+}
+
+const PROGRESS = {
+  not_started: ['Not started', c.soft, c.label],
+  in_progress: ['In progress', c.greenBg, c.green],
+  time_up: ['Time ran out', c.orangeBg, c.orange],
+  finished: ['Finished', c.soft, c.text],
+};
+
 // The ticket limit of one trainee, edited in place. Empty means no limit besides the daily one.
 function QuotaCell({ trainee, onSaved, onError }) {
   const [value, setValue] = useState(trainee.ticketQuota ?? '');
@@ -302,8 +410,12 @@ function TraineesPanel() {
   const [creds, setCreds] = useState(null);
   const [results, setResults] = useState(null);
   const [error, setError] = useState('');
+  const [assessments, setAssessments] = useState([]);
   const load = useCallback(() => api.get('/api/admin/trainees').then((d) => setRows(d.trainees)).catch((e) => setError(e.message)), []);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    api.get('/api/admin/assessments').then((d) => setAssessments(d.assessments)).catch(() => {});
+  }, [load]);
 
   async function toggle(t, active) {
     setRows((list) => list.map((x) => (x.id === t.id ? { ...x, status: active ? 'active' : 'revoked', signedIn: active ? x.signedIn : 0 } : x)));
@@ -339,7 +451,12 @@ function TraineesPanel() {
         <TableContainer>
           <Table size="small">
             <TableHead>
-              <TableRow><TableCell>Name</TableCell><TableCell>Username</TableCell><TableCell>Cohort</TableCell><TableCell>Last active</TableCell><TableCell align="right">Tickets received</TableCell><TableCell align="right">Avg score</TableCell><TableCell>Ticket limit</TableCell><TableCell>Access</TableCell><TableCell align="right">Actions</TableCell></TableRow>
+              <TableRow>
+                <TableCell>Name</TableCell><TableCell>Username</TableCell><TableCell>Cohort</TableCell><TableCell>Assessment</TableCell><TableCell>Language</TableCell><TableCell>Progress</TableCell><TableCell>Last active</TableCell>
+                <TableCell align="right">Tickets received</TableCell><TableCell align="right">Avg score</TableCell>
+                <TableCell align="right"><Tooltip title="Questions asked to Ask the Knowledge Hub during the assessment" arrow><span>Questions asked</span></Tooltip></TableCell>
+                <TableCell>Ticket limit</TableCell><TableCell>Access</TableCell><TableCell align="right">Actions</TableCell>
+              </TableRow>
             </TableHead>
             <TableBody>
               {rows.map((t) => (
@@ -347,10 +464,17 @@ function TraineesPanel() {
                   <TableCell sx={{ fontWeight: 500 }}>{t.displayName}</TableCell>
                   <TableCell>{t.username}</TableCell>
                   <TableCell>{t.cohort || '—'}</TableCell>
+                  <TableCell><AssessmentCell trainee={t} assessments={assessments} onSaved={load} onError={setError} /></TableCell>
+                  <TableCell><LanguageCell trainee={t} onSaved={load} onError={setError} /></TableCell>
+                  <TableCell>
+                    <Chip size="small" label={PROGRESS[t.progress]?.[0] ?? t.progress} sx={{ bgcolor: PROGRESS[t.progress]?.[1], color: PROGRESS[t.progress]?.[2], fontWeight: 600 }} />
+                    {t.progress === 'in_progress' && t.endsAt && <Typography sx={{ fontSize: 12.5, color: c.label, mt: 0.25 }}>Ends {fmtDmyTime(t.endsAt)}</Typography>}
+                  </TableCell>
                   <TableCell>{t.lastActiveAt ? fmtDmyTime(t.lastActiveAt) : 'Never'}</TableCell>
-                  <TableCell align="right">{t.tickets}</TableCell>
+                  <TableCell align="right">{t.assessmentTickets ? `${t.assessmentReceived ?? t.tickets} of ${t.assessmentTickets}` : t.tickets}</TableCell>
                   <TableCell align="right">{t.avgScore ?? '—'}</TableCell>
-                  <TableCell><QuotaCell trainee={t} onSaved={load} onError={setError} /></TableCell>
+                  <TableCell align="right">{t.kbAsks}</TableCell>
+                  <TableCell>{t.assessmentId ? <Typography sx={{ fontSize: 13.5, color: c.label }}>Set by assessment</Typography> : <QuotaCell trainee={t} onSaved={load} onError={setError} />}</TableCell>
                   <TableCell>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                       <Switch size="small" color="success" checked={t.status === 'active'} slotProps={{ input: { 'aria-label': `Access for ${t.displayName}` } }} onChange={(e) => toggle(t, e.target.checked)} />
@@ -500,7 +624,7 @@ function ValuesPanel() {
   return (
     <Paper elevation={0} sx={card}>
       <Typography sx={{ fontWeight: 600, fontSize: 18 }}>Training values</Typography>
-      <Typography sx={{ color: c.label, fontSize: 14, mb: 2 }}>These fictional values appear in the KB, customers and grading. To change them, edit <code>content/training-config.js</code> and restart the server.</Typography>
+      <Typography sx={{ color: c.label, fontSize: 14, mb: 2 }}>Reference values used across the Knowledge Hub, customer scenarios and grading. All values are for training only.</Typography>
       <TableContainer>
         <Table size="small">
           <TableHead><TableRow><TableCell>Area</TableCell><TableCell>Item</TableCell><TableCell>Value</TableCell></TableRow></TableHead>
@@ -568,6 +692,7 @@ export default function Admin({ user, onSignedOut }) {
         {aiWarnings.map((w) => <Alert key={w} severity="error" sx={{ mb: 2 }}>{w}</Alert>)}
         <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" scrollButtons="auto" sx={{ mb: 2 }}>
           <Tab value="trainees" label="Trainees" />
+          <Tab value="assessments" label="Assessments" />
           <Tab value="tickets" label="Tickets" />
           <Tab value="calibration" label="Calibration" />
           <Tab value="values" label="Training values" />
@@ -575,6 +700,7 @@ export default function Admin({ user, onSignedOut }) {
           <Tab value="admins" label="Admins" />
         </Tabs>
         {tab === 'trainees' && <TraineesPanel />}
+        {tab === 'assessments' && <AssessmentsPanel />}
         {tab === 'tickets' && <TicketsPanel />}
         {tab === 'calibration' && <CalibrationPanel />}
         {tab === 'values' && <ValuesPanel />}

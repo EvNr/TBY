@@ -43,7 +43,7 @@ export const fmtDmyTime = (iso) => {
 
 const STATUS_TONES = {
   PAID: 'green', SUCCESS: 'green', DELIVERED: 'green', VERIFIED: 'green', Paid: 'green', REFUNDED: 'blue', SENT: 'green',
-  PENDING: 'orange', UPCOMING: 'gray', ACTIVE: 'blue', OVERDUE: 'red', FAILED: 'red',
+  PENDING: 'orange', UPCOMING: 'gray', ACTIVE: 'blue', OVERDUE: 'red', FAILED: 'red', PAUSED: 'orange',
 };
 
 export function StatusChip({ label, tone }) {
@@ -70,11 +70,26 @@ export function GrayChip({ label }) {
 export function Kv({ label, children, dim }) {
   return (
     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, py: 0.75, minHeight: 34 }}>
-      <Typography sx={{ color: c.label, fontSize: 14, flex: 'none' }}>{label}</Typography>
-      <Box sx={{ fontSize: 14, textAlign: 'right', overflowWrap: 'anywhere', color: dim ? c.label : c.text, minWidth: 0 }}>{children}</Box>
+      <Typography sx={{ color: c.label, fontSize: 14, flex: '0 1 auto', maxWidth: '50%', overflowWrap: 'anywhere' }}>{label}</Typography>
+      <Box sx={{ fontSize: 14, textAlign: 'right', overflowWrap: 'anywhere', color: dim ? c.label : c.text, minWidth: 0, flex: '1 1 auto' }}>{children}</Box>
     </Box>
   );
 }
+
+// Two scrolling columns from 1200px (lg). Below that, one stacked column that scrolls as a whole.
+export const splitSx = (cols, gap) => ({
+  display: 'grid', height: '100%', minHeight: 0, gap,
+  gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: cols },
+  overflowY: { xs: 'auto', lg: 'visible' },
+  alignContent: { xs: 'start', lg: 'stretch' },
+});
+export const splitLeftSx = {
+  overflowY: { xs: 'visible', lg: 'auto' },
+  pr: { xs: 0, lg: 1.5 },
+  borderRight: { xs: 'none', lg: `1px solid ${c.line}` },
+  borderBottom: { xs: `1px solid ${c.line}`, lg: 'none' },
+  pb: { xs: 2, lg: 0 },
+};
 
 export const Dash = () => <Box component="span" sx={{ color: c.label }}>—</Box>;
 

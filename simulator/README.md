@@ -23,7 +23,8 @@ Open http://localhost:5180 and sign in as admin.
 
 ## AI
 
-Customers use Gemini first and Claude Haiku as the fallback. Grading uses Claude Opus 5.5 at medium effort.
+Customers use Gemini first and Claude Haiku as the fallback, or Claude Haiku only with `AI_CUSTOMER_PROVIDER=anthropic`.
+Grading uses Claude Opus 5.5 at medium effort.
 Keys come from `simulator/.env` or the host's environment. Locally they can also come from `../.env`, where only those lines are read.
 
 | Setting | Default | Meaning |
@@ -41,7 +42,7 @@ The admin **AI usage** tab shows spend against the cap.
 
 ### How the customer stays real
 
-- A chat customer replies on their own time: sometimes within seconds, sometimes after a few minutes, never more than 5. Angry customers come back fast, calm ones take longer. The typing indicator shows only while they type, for as long as the message would take to type.
+- A chat customer replies on their own time: usually within 10 to 25 seconds, never more than about 45. Angry customers come back fastest. The typing indicator always shows first, for 3 to 15 seconds depending on the message length.
 - The customer sees only what a real customer sees: their profile, saved cards, orders, payment plans and what happened to them. Never internal tags, merchant status or reasons.
 - Every draft is checked before it is shown. A draft with a number that is not in the customer's facts or the agent's messages, a draft that steps out of character, or one in the wrong language is written again once, then replaced with a neutral line.
 
@@ -50,30 +51,52 @@ The admin **AI usage** tab shows spend against the cap.
 - The grader first writes down what happened in the ticket: what the customer needed, what the trainee checked, said and did, the final resolution and the outcome. It then goes through the expected handling line by line, and only then gives verdicts.
 - It judges what the trainee wrote and did, never their intent, and judges the ticket by its outcome, so a slip corrected later is coaching, not a failure. What the customer said or did is never held against the trainee.
 - Every quote is checked against the record. A failure must rest on the trainee's own words, notes, actions or a clear gap. A critical failure needs an exact quote. Anything unsupported goes back to the grader once, and is changed to a pass if it is still unsupported.
+- An area passes only when the trainee's own messages show it. A ticket where the trainee sent only test or placeholder text (for example "Test") fails all four areas, whatever the grader said.
+- Accuracy weighs most: the four areas are 25 points each, and wrong or incomplete information caps the ticket at 50. Manual QA applies the same cap.
 
-## How trainees work
+## How candidates work
 
-- **Tickets arrive on their own, like a real queue.** Trainees cannot pick a ticket. A new customer arrives a random 45 to 240 seconds
-  after the last one, whatever the trainee's scores, up to 3 open at once, never two together. A customer who arrives while the trainee
-  is full is assigned 3 to 30 seconds after the trainee finishes a ticket. An optional hold (`holdWhileWaitingSec`, off by default)
-  stops new tickets while a customer waits too long. Admins still take tickets by hand with the + button. All values are under
-  `assignment` in `content/training-config.js`.
-- **Ticket limit.** Admins set how many tickets each trainee receives in total, when granting access or later on the Trainees page
-  (for example 10). Handovers count toward it. When all have been received the trainee sees "All your tickets are done". Empty means
-  no limit besides the daily one.
+- **Instructions first, in English or Arabic.** On first sign-in a candidate sees how the assessment runs: how many customers, the time
+  limit, how many at once, the tools allowed and what a complete answer looks like. Guidance (instructions, tour, start and end screens)
+  switches between English and Arabic. The CRM itself stays in English, like the real tool.
+- **Untimed practice.** The candidate explores the CRM first. The guided tour runs on a sample ticket, then a practice customer arrives
+  (up to 3, see `assessment` in `content/training-config.js`). Practice is never timed, graded, counted or shown to admins.
+- **Start button.** Nothing is timed until the candidate presses "Start the assessment", which needs the tour to be finished. Practice
+  closes, the clock starts, and the first customer arrives at once. The header then shows "Customer 2 of 5" and the time left, red in
+  the last 5 minutes.
+- **Time limit.** When the time runs out, every open ticket is submitted as it is, marked "Time ran out", and graded on what was done.
+  No new customer arrives. This also happens when the candidate has closed the page: the admin pages trigger it.
+- **Simplified view.** Candidates do not see the Ticket tab, the decorative chips and icons, or fields no case needs. Tickets open on
+  Products. Admins see the full CRM and can preview the candidate view with `?view=candidate`.
+- **Tickets arrive on their own, like a real queue.** Candidates cannot pick a ticket. A new customer arrives a random 45 to 240 seconds
+  after the last one, never two together, one at a time unless the assessment allows more. A customer who arrives while the candidate
+  is full is assigned 3 to 30 seconds after they finish a ticket. An optional hold (`holdWhileWaitingSec`, off by default) stops new
+  tickets while a customer waits too long. Admins still take tickets by hand with the + button. Values are under `assignment` and
+  `assessment` in `content/training-config.js`.
+- **Assessments.** On the admin **Assessments** page, admins build a fixed list of tickets: for each, one scenario (or a few equivalent
+  ones, so answers are harder to share), the language, channel and customer mood, plus the time limit, customers at once, and whether
+  "Ask the Knowledge Hub" and handovers are allowed. Every candidate with the same assessment gets the same tickets in the same order.
+  Where the admin left a choice ("Any", or several scenarios), it is settled once per candidate. An assessment cannot change once a
+  candidate has started it; copy it instead. Assign one when granting access or on the Trainees page.
+- **Ticket language.** Per candidate, admins choose English only, Arabic only, or mixed. English only and Arabic only apply to every
+  ticket, also those an assessment sets. Mixed tickets are 70% English (`simulator.englishShare`).
+- **Ticket limit.** Without an assessment, admins can set how many tickets a candidate receives in total (for example 10). Handovers
+  count toward it. When all have been received the candidate sees that the assessment is complete. Empty means no limit besides the
+  daily one.
 - **Handovers.** Some resolved or closed refund and blocked-account tickets come back: the customer writes again a few minutes later,
   and the ticket opens for another active trainee (same cohort first) with the whole earlier chat, the internal notes, the account and a
   short summary of the earlier handling. Pending and Hold tickets never leave their trainee. The grader judges only what the new trainee
   did after the handover. Settings are under `handover` in `content/training-config.js`.
-- **Guided tour.** The CRM tour runs before handling begins: no ticket arrives until it is finished or skipped, and a practice ticket fills
-  the screen meanwhile. Its steps open the Ticket, Products, Events and Personal information tabs. At the end the trainee can run it once
-  more. On a later sign-in they are asked once whether to see it again, and then never. The Knowledge Hub has its own tour, and the
-  article "How to Use the CRM" covers the same ground for later. Admins can preview a tour by adding `?tour=1` to the URL.
-- **Ask the Knowledge Hub.** An AI answer from the training articles only, with links to them. It cannot see the customer's account, so
-  it explains the rule and what decides it, and the trainee still investigates and chooses the resolution. Each question is logged on the
-  trainee's active ticket for the grader, up to 15 per ticket. It uses Claude Haiku, or Gemini when there is no Anthropic key.
-- **Scores are for admins only.** A finished ticket leaves the trainee's screen. Evaluations, scores and the tickets-at-once level show only
-  in the admin dashboard, under **Trainees**, where a failed evaluation can also be retried.
+- **Guided tour.** The CRM tour runs before the assessment, in the candidate's guide language, and its first run cannot be skipped. Its
+  steps open the Products, Events, Personal information and Details tabs. At the end the candidate can run it once more. On a later
+  sign-in they are asked once whether to see it again, and then never. The Knowledge Hub has its own tour, and the article "How to Use
+  the CRM" covers the same ground for later. Admins can preview a tour by adding `?tour=1` to the URL.
+- **Ask the Knowledge Hub.** Off unless the candidate's assessment allows it (`assessment.defaults.kbAssistant` without one). Search and
+  the articles are always available. It answers from the training articles only, with links to them, explains rules rather than solving
+  the case, and never writes a reply for the customer. Each question is logged on the active ticket for the grader, up to 15 per ticket,
+  and counted per candidate on the Trainees page.
+- **Scores are for admins only.** A finished ticket leaves the candidate's screen. Evaluations and scores show only in the admin
+  dashboard, under **Trainees** and **Tickets**, where a failed evaluation can also be retried.
 - **Manual review.** The admin **Tickets** tab lists every ticket, live or finished. **Review** opens the full conversation, the
   investigation log and the evaluation. Admins pin comments to single messages or to the whole ticket. Comments are visible to
   admins only.
@@ -125,12 +148,13 @@ do not mention out-of-scope products, other countries or internal tools.
 | --- | --- |
 | `ADMIN_USERNAME` | The admin sign-in name |
 | `ADMIN_PASSWORD` | Required, at least 10 characters. Without it no admin is created and nobody can sign in. Change it after first sign-in |
-| `ANTHROPIC_API_KEY` | For grading, and as the customer fallback |
+| `ANTHROPIC_API_KEY` | For grading, and for customers with `AI_CUSTOMER_PROVIDER=anthropic` |
+| `AI_CUSTOMER_PROVIDER` | `anthropic` to use Claude Haiku for customers |
 | `GEMINI_API_KEY` | For customers. `GEMINI_API_KEY_2` and `_3` are optional extras |
 | `AI_DAILY_BUDGET_USD` | Daily spend cap. The default of `1` covers only a handful of gradings, and new tickets stop too once it is reached. Use `10` or more for a cohort |
 | `AI_PROVIDER` | Optional. `mock` gives a dry run with canned replies and no spend |
 
-Use fresh keys here. The ones in the repo root `.env` are committed to git and were rejected when last tried.
+Use dedicated keys for this deployment.
 
 4. Redeploy, because environment variables only apply to new deployments.
 5. Open the site and sign in as admin. The **AI usage** tab shows the configured models and today's spend against the budget.

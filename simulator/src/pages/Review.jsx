@@ -104,11 +104,12 @@ export default function Review() {
             ['Opened', fmtDmyTime(t.openedAt)],
             ['Finished', t.finishedAt ? fmtDmyTime(t.finishedAt) : '—'],
             ...(t.handover ? [['Handover from', t.handover.fromUser]] : []),
-            ...(t.evaluation?.score !== undefined && t.evaluation?.score !== null ? [['Score', `${t.evaluation.score}, ${t.evaluation.band}`]] : []),
+            ...(t.timeUp ? [['Submitted', 'Time ran out']] : []),
+            ...(t.evaluation?.score !== undefined && t.evaluation?.score !== null ? [['Score', `${t.evaluation.score}, ${t.evaluation.band}${t.evaluation.cap?.applied ? ` (capped at ${t.evaluation.cap.limit})` : ''}`]] : []),
           ].map(([k, v]) => (
-            <Box key={k} sx={{ minWidth: 120 }}>
+            <Box key={k} sx={{ minWidth: 120, maxWidth: '100%' }}>
               <Typography sx={{ fontSize: 12.5, color: c.label }}>{k}</Typography>
-              <Typography sx={{ fontSize: 14.5, fontWeight: 500 }}>{v}</Typography>
+              <Typography sx={{ fontSize: 14.5, fontWeight: 500, overflowWrap: 'anywhere' }}>{v}</Typography>
             </Box>
           ))}
         </Box>
@@ -127,7 +128,7 @@ export default function Review() {
           </Box>
 
           <Box sx={{ bgcolor: '#fff', borderRadius: 3, p: 2, position: { lg: 'sticky' }, top: 16, maxHeight: { lg: 'calc(100vh - 32px)' }, overflowY: 'auto' }}>
-            <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 1.5, minHeight: 40, '& .MuiTab-root': { minHeight: 40 } }}>
+            <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" scrollButtons="auto" sx={{ mb: 1.5, minHeight: 40, '& .MuiTab-root': { minHeight: 40 } }}>
               <Tab value="evaluation" label="Evaluation" />
               <Tab value="activity" label={`Investigation (${t.activity.length})`} />
               <Tab value="manual" label={data.manual ? `Manual QA (${data.manual.score})` : 'Manual QA'} />
@@ -144,8 +145,8 @@ export default function Review() {
                 {t.activity.length === 0 && <Typography sx={{ fontSize: 13.5, color: c.label }}>Nothing recorded.</Typography>}
                 {t.activity.map((a, i) => (
                   <Box key={i} sx={{ display: 'flex', gap: 1, py: 0.5, borderBottom: `1px solid ${c.line}` }}>
-                    <Typography sx={{ fontSize: 12.5, color: c.label, flex: 'none', width: 70 }}>{new Date(a.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</Typography>
-                    <Typography sx={{ fontSize: 13.5 }}><b>{a.type.replace(/_/g, ' ')}</b> {a.detail}</Typography>
+                    <Typography sx={{ fontSize: 12.5, color: c.label, flex: 'none', minWidth: 70, whiteSpace: 'nowrap' }}>{new Date(a.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</Typography>
+                    <Typography sx={{ fontSize: 13.5, minWidth: 0, overflowWrap: 'anywhere' }}><b>{a.type.replace(/_/g, ' ')}</b> {a.detail}</Typography>
                   </Box>
                 ))}
               </Box>

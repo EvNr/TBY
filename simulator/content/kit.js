@@ -9,6 +9,10 @@ export const DAY = 86400000;
 export const pick = (arr) => arr[randomInt(arr.length)];
 export const money = (n) => Number(n).toFixed(2);
 export const hex = (n) => randomBytes(Math.ceil(n / 2)).toString('hex').slice(0, n);
+export const round2 = (n) => Math.round(n * 100) / 100;
+// Receipt total = order + charges + processing fee (with VAT, charged with payment 1) + shipping, minus refunds and amounts deducted from the purchase.
+// Matches the rows the order tab shows, so the receipt always adds up.
+export const receiptTotal = (r) => round2(r.orderTotal + r.collectionCharges + r.processingFee + r.shippingFee - r.refundedCard - r.refundedWallet - r.deductedFromPurchase);
 
 export const MERCHANTS = {
   najma: { name: 'Najma Fashion', initial: 'N', disputable: true, blacklisted: false },
@@ -59,7 +63,9 @@ export function makeKit(lang, gender) {
   });
 
   // Build a Pay in 4 purchase with a monthly schedule and matching payment events.
-  function pay4({ merchant, total, startDaysAgo, paid = 1, overdueN = null, status, merchantStatus = 'Captured', historicalOverdue = 0, card = '8921', shipping = 0, allowEarly = false }) {
+  function pay4({ merchant, total, startDaysAgo, paid = 1, overdueN = null, status, merchantStatus = 'Captured', historicalOverdue = 0, card = '8921', shipping = 0, allowEarly = false, dispute = null }) {
+    // The KB pre-check for a dispute says the customer is not overdue.
+    if (dispute === 'Active' && overdueN) throw new Error(`${merchant.name}: an active dispute cannot have an overdue installment`);
     const id = `${hex(8)}-${hex(4)}-${hex(12)}`;
     const each = Math.round((total / T.product.payments) * 100) / 100;
     const fee = serviceFee(total);
@@ -70,13 +76,17 @@ export function makeKit(lang, gender) {
       let st = 'UPCOMING';
       if (n <= paid) st = 'PAID';
       else if (overdueN === n) st = 'OVERDUE';
-      installments.push({ n, due: iso(dueDaysAgo), amount: each, status: st, extended: false });
+      // The KB: raising a dispute pauses repayments on the order until it is reviewed.
+      else if (dispute === 'Active') st = 'PAUSED';
+      // The last installment takes the rounding, so the installments always add up to the order total.
+      const amt = n === T.product.payments ? round2(total - each * (T.product.payments - 1)) : each;
+      installments.push({ n, due: iso(dueDaysAgo), amount: amt, status: st, extended: false });
       if (n <= paid) {
         // A scheduled payment cannot have happened after today, unless the scenario says it was early.
         if (dueDaysAgo < 0 && !allowEarly) throw new Error(`${merchant.name}: installment ${n} is paid but due in the future`);
         events.push(
           ev(Math.max(dueDaysAgo, 1), n === 1 ? 'DOWNPAYMENT' : 'REPAYMENT', 'transactions', `${merchant.name} payment ${n} of ${T.product.payments}`, {
-            amount: each,
+            amount: amt,
             status: 'PAID',
             purchaseId: id,
             details: [
@@ -111,10 +121,11 @@ export function makeKit(lang, gender) {
         refundedCard: 0,
         refundedWallet: 0,
         deductedFromPurchase: 0,
-        totalAmount: total,
+        // The same sum as receiptTotal() for a new order: the fee and shipping are part of the total.
+        totalAmount: round2(total + fee.total + shipping),
       },
       tags: [],
-      dispute: null,
+      dispute: dispute ? { status: dispute } : null,
     };
     return { purchase, events };
   }
@@ -123,7 +134,8 @@ export function makeKit(lang, gender) {
     const name = `${persona.first} ${persona.middle} ${persona.last}`.toUpperCase();
     const email = `${persona.first}.${persona.last}.sim@example.com`.toLowerCase();
     const tail = `${randomInt(1000, 9999)}`;
-    // Notifications follow the account, so a new customer gets no reminder and no purchase code.
+    // Notifications follow the account, so a new customer gets no reminder and no purchase code, and
+    // installments PAUSED by an active dispute get no payment reminder.
     const notif = [ev(0, 'NOTIFICATIONS', 'notifications', 'push Notification chat customer new message', { hoursAgo: 0.1, status: 'DELIVERED' })];
     if (purchases.some((p) => p.installments.some((i) => i.status === 'UPCOMING' || i.status === 'OVERDUE'))) {
       notif.push(ev(3, 'NOTIFICATIONS', 'notifications', 'push Notification payment reminder', { status: 'DELIVERED' }));
@@ -167,10 +179,15 @@ export function makeKit(lang, gender) {
       ],
       wallet: { balance: 0, pending: 0 },
     };
+    const collections = { ...base.collections, ...(patch.collections ?? {}) };
+    // Outstanding principal = every installment not yet paid or cancelled (upcoming, overdue or paused).
+    // It is worked out here, after the patch, so Total owed always matches the payment plans.
+    collections.principal = round2(purchases.reduce((s, p) => s + p.installments.filter((i) => i.status !== 'PAID' && i.status !== 'CANCELLED').reduce((a, i) => a + i.amount, 0), 0));
+    collections.totalOwed = round2(collections.principal + collections.collectionCharge + collections.legalFee);
     const customer = {
       ...base,
       ...patch,
-      collections: { ...base.collections, ...(patch.collections ?? {}) },
+      collections,
       nationalId: { ...base.nationalId, ...(patch.nationalId ?? {}) },
     };
     return {

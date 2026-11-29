@@ -6,7 +6,7 @@
 // still unsupported it is dropped, so a trainee is never failed on something they did not do.
 // The score is computed here in code, so a trainee cannot talk the grader into a number.
 
-import { AREAS, COMPLIANCE, frameworkText, gradeBand } from '../content/quality-framework.js';
+import { AREAS, COMPLIANCE, frameworkText, finalScore } from '../content/quality-framework.js';
 import { fullKbText, articleBySlug, articleToText } from '../content/articles.js';
 import { MOODS } from '../content/scenarios.js';
 import { AiError, gradeTurn } from './ai.js';
@@ -114,7 +114,11 @@ JUDGE BEHAVIOUR, NEVER INTENT
 - Judge only what the trainee wrote and did. Never state or guess their intent, motive, effort or attitude. Do not write that they "tried to", "wanted to", "seemed to", "did not care", "deliberately", "lazily" or anything like it. Describe the act: "told the customer X", "did not open Events".
 - No pre-judgement. Judge the ticket as a whole by its final resolution and outcome. In the four areas, a slip the trainee corrected later in the ticket is judged by the corrected result; mention it in coaching only. A compliance violation counts when it happens, even if the trainee corrects it later.
 - The same single mistake fails only the areas whose tag definitions it truly matches. Do not spread one slip across every area.
-- When the record does not clearly show a failure, the verdict is pass. Use coaching to say what to watch.
+- Compliance checks pass unless the record shows a clear violation.
+- The four areas pass only when the trainee's own messages (and, for investigation, the activity log and notes) show the behaviour the area measures. Silence is never good behaviour. If the trainee's messages give you nothing that shows an area, it fails, with an absence evidence item saying what is missing. When the messages do show the behaviour and the record does not clearly show a gap, the verdict is pass. Use coaching to say what to watch.
+- A short reply can be enough. A real reply that answers the customer's request in a professional, personal way shows tone of voice and empathy, even without extra empathy phrases when the customer showed no strong feeling. Never fail an area only because the ticket was short.
+- NON-ATTEMPTS. A trainee message is a non-attempt when it does not address the customer: empty, placeholder or test text (for example "test", "testing", "asdf", "123", "lorem ipsum", "تجربة", "اختبار"), a single word, or only a greeting. Automated messages never count as an attempt. If every trainee message is a non-attempt, fail investigation, resolution, tone and empathy, each with tag no_reply, a trainee_message quote of the text sent and an absence item such as "No message that answers the customer's request". Set resolution_correct to false, and never write that a soft skill was shown.
+- Coaching on a passed area never describes a problem that would fail it. If the coaching would have to tell the trainee to send a real or professional reply, the area fails.
 
 AUTOMATED MESSAGES
 - Lines from AUTOMATED MESSAGE were sent by the CRM in the trainee's name: a greeting when the chat was assigned, and one "still working on your request" message if the trainee had not written within the first minutes. The trainee did not write them. Never credit or blame the trainee for their wording, and do not expect the trainee to greet the customer again.
@@ -138,7 +142,7 @@ BE FAIR ABOUT THE CUSTOMER
 
 EVIDENCE RULES (the server checks every quote and rejects an evaluation with a quote that is not in the record)
 - Each evidence item has a source and a quote. For trainee_message, trainee_note and customer_message, the quote is copied character for character from that message's text, a short part of it. For activity_log, copy the type or detail of a log line. For account, copy a value from the account truth. For absence, describe what is missing, for example "No Events tab open in the activity log".
-- A fail needs at least one evidence item from the trainee's own messages, notes or activity, or a clear absence. Customer messages alone can never fail the trainee.
+- A fail needs at least one evidence item from the trainee's own messages, notes or activity, or a clear absence. Customer messages alone can never fail the trainee. An area also fails on a clear absence when the trainee's messages show nothing of what the area measures (see NON-ATTEMPTS).
 - A compliance check fails only for a clear violation in the trainee's own messages, notes or actions, quoted exactly. Absence alone never fails compliance.
 - reasoning: 1 to 3 sentences linking the evidence to the tag definition, with no intent words.
 
@@ -153,6 +157,11 @@ RECORD RULES
 - Investigation: compare the activity log with the expected investigation. Replying with facts the trainee could only know from the CRM without having opened the tab is a gap. Asking the customer for something visible in the CRM is a gap. Reading the right KB article is good practice, but not required if the answer was correct.
 - Expected handling is the reference, not a script. A different path that follows the KB and brings the customer to a correct outcome is a pass.
 - An area fails when a real gap in it affects the customer or the process. One small slip in otherwise good handling does not fail an area. List every failed tag you rely on, using tag keys from the form. failed_tags is empty when the verdict is pass.
+
+RESOLUTION CORRECT
+- resolution_correct is true only when every fact, step, fee and time frame the trainee gave the customer matches the knowledge base and the account, and the information the customer needed was given. It is false when any information given was wrong or incomplete, or when no real reply was sent.
+- If the customer left, or the ticket was finished before the trainee could give the full answer, judge only what was given. Wrong information makes it false. Missing information counts as incomplete only when the trainee had the chance to give it.
+- It must agree with areas.resolution. resolution_correct false means resolution fails with the matching tag (steps_or_information, or expectations for a wrong time frame). Resolution failing with steps_or_information means resolution_correct is false.
 
 OUTPUT TEXT
 - coaching: one or two practical sentences to the trainee, in English, on what to do differently or keep doing.
@@ -182,7 +191,64 @@ const who = (m) => (m.auto ? 'AUTOMATED MESSAGE' : null) || (m.prior && WHO_PRIO
 // Written by the trainee: not an earlier agent's message, and not one the CRM sent automatically.
 const own = (m) => !m.prior && !m.auto;
 
-function ticketFacts({ ticket, ctx, conversation, activity }) {
+// Words that make up test text, placeholders or a bare greeting. A message made only of these is
+// not a reply. A greeting with a name or anything else still counts.
+const NON_REPLY_WORDS = new Set([
+  'test', 'tests', 'testing', 'tst', 'asdf', 'qwerty', 'placeholder', 'dummy', 'sample', 'message', 'ignore', 'please',
+  'this', 'is', 'a', 'just', 'hello', 'hi', 'hey', 'there', 'world', 'ok', 'okay', 'how', 'are', 'you', 'good', 'morning',
+  'afternoon', 'evening', 'dear', 'تست', 'تجربه', 'اختبار', 'رساله', 'هذه', 'هذا', 'مرحبا', 'اهلا', 'وسهلا', 'اهلين', 'هلا',
+  'السلام', 'عليكم', 'سلام', 'كيف', 'حالك', 'الحال', 'صباح', 'مساء', 'الخير', 'النور',
+  // Pleasantries that only open a conversation. Arabic words in the normalised form isRealReply uses.
+  'ورحمه', 'الله', 'وبركاته', 'حياك', 'يا', 'اليوم', 'عميلنا', 'العزيز', 'customer', 'i', 'im', 're', 'hope', 'well', 'doing',
+  'today', 'am', 'fine', 'thanks', 'thank', 'sir', 'madam',
+]);
+
+// A real reply: after removing links, digits, punctuation, emoji and Arabic diacritics, at least
+// 3 words, 12 letters and 2 different words (2 words and 8 letters in Arabic, which leaves out short
+// vowels), and not only test, placeholder or greeting words. Exported for tests.
+export function isRealReply(text) {
+  const t = String(text ?? '').normalize('NFKC').replace(/https?:\/\/\S+/g, ' ').replace(/[\p{M}\u0640]/gu, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+    .replace(/[^\p{L}\s]/gu, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  const words = t ? t.split(' ') : [];
+  const arabic = /[؀-ۿ]/.test(t);
+  if (words.length < (arabic ? 2 : 3) || t.replace(/ /g, '').length < (arabic ? 8 : 12) || new Set(words).size < 2) return false;
+  return !words.every((w) => NON_REPLY_WORDS.has(w)) && !/\blorem ipsum\b/.test(t);
+}
+
+// Whether the trainee answered the customer at all: one real message, or several short ones that
+// together are a real reply. Exported for tests.
+export function traineeReplied(conversation) {
+  const mine = (conversation ?? []).filter((m) => m.role === 'agent' && own(m)).map((m) => String(m.text ?? ''));
+  return mine.some(isRealReply) || isRealReply(mine.join(' '));
+}
+
+// Server floor: when the trainee sent no real reply, all four areas fail whatever the grader said.
+// Compliance stays as graded. Returns a review note, or null when the floor does not apply.
+// Exported for tests.
+export function applyNoReplyFloor(raw, conversation) {
+  const mine = (conversation ?? []).filter((m) => m.role === 'agent' && own(m));
+  if (traineeReplied(conversation)) return null;
+  const quotes = [...new Set(mine.map((m) => String(m.text ?? '').trim()).filter(Boolean))].slice(0, 2);
+  raw.areas = raw.areas ?? {};
+  for (const a of AREAS) {
+    raw.areas[a.key] = {
+      evidence: [...quotes.map((q) => ({ source: 'trainee_message', quote: q.slice(0, 200) })), { source: 'absence', quote: 'No trainee message that addresses the customer, only empty, test or placeholder text' }],
+      reasoning: 'No message the trainee sent addresses the customer, so this area was not shown.',
+      verdict: 'fail',
+      failed_tags: ['no_reply'],
+      coaching: 'Reply to the customer with a real answer: their request, what you found in the account, and the next step.',
+    };
+  }
+  raw.resolution_correct = false;
+  raw.summary = 'No real reply was sent to the customer, so investigation, resolution, tone and empathy all failed. Answer the customer\'s request with what you found in the account and the next step.';
+  return 'No real reply to the customer: all four areas were set to fail.';
+}
+
+// Told to the grader when the assessment time ran out before the ticket was finished. Exported for tests.
+export const TIME_UP_FACT = 'The assessment time ran out before the trainee finished this ticket, so it was submitted as it was. Grade only what was done. Anything not done counts as not done; do not assume the trainee would have done it.';
+
+function ticketFacts({ ticket, ctx, conversation, activity, timeUp }) {
   const chat = conversation.filter((m) => m.role === 'customer' || m.role === 'agent');
   const last = chat[chat.length - 1];
   const procedures = activity.filter((a) => a.type === 'procedure').map((a) => a.detail);
@@ -190,8 +256,11 @@ function ticketFacts({ ticket, ctx, conversation, activity }) {
     `Channel: ${ctx.channel === 'email' ? 'Email' : 'Chat'}`,
     `Handover: ${ctx.handover ? `yes. Another agent handled this ticket first and closed it, then the customer came back and it was assigned to the trainee. Grade only what comes after the HANDOVER line.` : 'no'}`,
     `Final ticket stage: ${ticket.stage}`,
+    // An assessment with a time limit submits open tickets as they are when the time runs out.
+    ...(timeUp ? [TIME_UP_FACT] : []),
     `Automated messages sent in the trainee's name: ${conversation.filter((m) => m.auto && !m.prior).length}.`,
     `Trainee messages: ${conversation.filter((m) => m.role === 'agent' && own(m)).length}. Internal notes: ${conversation.filter((m) => m.role === 'note' && own(m)).length}. Customer messages: ${conversation.filter((m) => m.role === 'customer').length}.`,
+    `Trainee messages that are real replies (not empty, test or placeholder text): ${conversation.filter((m) => m.role === 'agent' && own(m) && isRealReply(m.text)).length}. Taken together, the trainee's messages answer the customer: ${traineeReplied(conversation) ? 'yes' : 'no'}.`,
     `Last message in the chat was from: ${last ? who(last) : 'nobody'}`,
     `Customer sent a closing message: ${ctx.customerEnded ? 'yes' : 'no'}`,
     `When the ticket was finished, the customer was: ${ctx.pendingAtFinish === 'away' ? 'away, a reply was still coming' : ctx.pendingAtFinish === 'typing' ? 'typing a reply' : 'not owing a reply'}`,
@@ -200,7 +269,7 @@ function ticketFacts({ ticket, ctx, conversation, activity }) {
   ].join('\n');
 }
 
-export function buildRecord({ ticket, scenario, ctx, account, conversation, activity }) {
+export function buildRecord({ ticket, scenario, ctx, account, conversation, activity, timeUp }) {
   const opened = Date.parse(ticket.opened_at);
   const rel = (ts) => fmtElapsed(Date.parse(ts) - opened);
   const atOf = new Map(conversation.map((m) => [m.id, m.ts]));
@@ -266,7 +335,7 @@ ${jsonLine(finalAccount)}
 </account_truth>
 
 <ticket_facts>
-${ticketFacts({ ticket, ctx, conversation, activity })}
+${ticketFacts({ ticket, ctx, conversation, activity, timeUp: Boolean(timeUp) })}
 </ticket_facts>
 
 <activity_log note="one JSON object per line, at is mm:ss from when the ticket opened">
@@ -372,6 +441,10 @@ export function auditEvaluation(raw, { scenario, ctx, conversation, activity, ac
   };
   checkGroup('areas', AREAS, false);
   checkGroup('compliance', COMPLIANCE, true);
+  // resolution_correct and the Resolution verdict must agree, because together they decide the score cap.
+  const res = raw.areas?.resolution;
+  if (raw.resolution_correct === false && res?.verdict !== 'fail') problems.push('resolution_correct: is false but areas.resolution passes. If the information given was wrong or incomplete, fail resolution with steps_or_information (or expectations for a wrong time frame) and quote it. Otherwise set resolution_correct true.');
+  if (res?.verdict === 'fail' && (res.failed_tags ?? []).includes('steps_or_information') && raw.resolution_correct !== false) problems.push('areas.resolution: fails with steps_or_information but resolution_correct is true. Set resolution_correct false, or fix the tag.');
   return problems;
 }
 
@@ -391,9 +464,15 @@ export function dropUnsupported(raw, rec) {
       if (!ok) {
         v.verdict = 'pass';
         v.failed_tags = [];
+        if (group === 'areas' && d.key === 'resolution' && raw.resolution_correct === false) raw.resolution_correct = true;
         notes.push(`${d.label}: a failure without verifiable evidence of the trainee's own actions was changed to pass.`);
       }
     }
+  }
+  // The score cap always rests on a Resolution failure that passed the evidence check.
+  if (raw.resolution_correct === false && raw.areas?.resolution?.verdict !== 'fail') {
+    raw.resolution_correct = true;
+    notes.push('Resolution: the information given was marked wrong or incomplete without a supported Resolution failure, so no score cap was applied.');
   }
   return notes;
 }
@@ -435,11 +514,15 @@ export function scoreEvaluation(raw) {
   });
   const critical = compliance.some((c) => !c.passed);
   const sum = areas.reduce((s, a) => s + a.points, 0);
-  const score = critical ? 0 : sum;
+  // Wrong or incomplete information caps the score. A missing resolution_correct does not.
+  const res = raw.areas?.resolution;
+  const infoWrong = (res?.verdict === 'fail' && (res.failed_tags ?? []).includes('steps_or_information')) || raw.resolution_correct === false;
+  const { score, band, cap } = finalScore({ sum, critical, infoWrong });
   return {
     score,
-    band: critical ? 'Critical failure' : gradeBand(score),
+    band,
     critical,
+    cap,
     areas,
     compliance,
     understanding: raw.ticket_understanding ?? null,
@@ -481,7 +564,7 @@ export function mockVerdict({ scenario, ctx, activity, conversation }) {
     compliance: { customer_data: ok('Mock grade.'), avoidance_misconduct: ok('Mock grade.') },
     investigation_review: { checked_well: looked ? ['Opened CRM tabs'] : [], missed: looked ? [] : ['No CRM tabs opened'], kb_use: 'Mock grade.' },
     resolution_correct: agentMsgs > 0,
-    summary: 'Offline mock evaluation. Real grading needs AI_PROVIDER unset and an Anthropic key.',
+    summary: 'Offline evaluation. Live grading is not configured.',
     model_reply: 'Offline mock evaluation.',
   };
 }
@@ -553,7 +636,7 @@ export async function gradeTicket(args) {
   const rec = { ...args };
   const failProblems = (r) => {
     const failing = [...AREAS.map((a) => ['areas', a]), ...COMPLIANCE.map((c) => ['compliance', c])].filter(([g, d]) => r[g]?.[d.key]?.verdict === 'fail').map(([g, d]) => `${g}.${d.key}`);
-    return auditEvaluation(r, rec).filter((p) => failing.some((k) => p.startsWith(`${k} `) || p.startsWith(`${k}:`)));
+    return auditEvaluation(r, rec).filter((p) => p.startsWith('resolution_correct:') || failing.some((k) => p.startsWith(`${k} `) || p.startsWith(`${k}:`)));
   };
   let problems = failProblems(raw);
   let reviewNotes = [];
@@ -578,9 +661,15 @@ Read the record again and return the full corrected evaluation. Keep every verdi
   }
   // Quotes that are not in the record never reach the trainee, and an unsupported failure is passed.
   reviewNotes = dropUnsupported(raw, rec);
+  // The no-reply floor runs last, so nothing above can turn it back into a pass. Mock grading
+  // goes through here too.
+  const floorNote = applyNoReplyFloor(raw, args.conversation);
+  if (floorNote) reviewNotes.push(floorNote);
   const result = scoreEvaluation(raw);
   return {
     ...result,
+    noReply: Boolean(floorNote),
+    ...(args.timeUp ? { timeUp: true } : {}),
     reviewNotes,
     scenarioTitle: args.scenario.title,
     moodLabel: MOODS[args.ticket.mood]?.label ?? args.ticket.mood,

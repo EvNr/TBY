@@ -56,6 +56,3 @@ coverage/
 # Reference material: real customer and staff data, internal KB exports. Never commit or deploy.
 REAL CRM Screenshots/
 BNPL-Installments-product-overview*.txt
-
-# Claude Code worktrees: local copies of the repo, never commit them
-.claude/worktrees/

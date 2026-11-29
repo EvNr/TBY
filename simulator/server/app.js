@@ -14,7 +14,10 @@ import {
   logClientActivity, logServerActivity, myGradedTicket, myResults, ownedTicket, runProcedure, setStage, traineeResults, adminTicket,
   regradeTicket, adminTicketList, reviewTicket, addReviewComment, deleteReviewComment,
   demoTicket, manualAssessment, saveManualAssessment, calibrationReport, tourState, kbTicketFor, logKbAsk,
+  startAssessment, createPractice, expireDueAssessments,
 } from './tickets.js';
+import { listAssessments, saveAssessment, deleteAssessment, scenarioCatalog, assignAssessment, candidateState, TICKET_LANGS } from './assessment.js';
+import { MOODS } from '../content/scenarios.js';
 import { askKb, searchKb } from './kbassist.js';
 import { ARTICLES, CATEGORIES, articleBySlug } from '../content/articles.js';
 import { ARTICLES_AR, CATEGORIES_AR } from '../content/articles.ar.js';
@@ -31,6 +34,8 @@ function parseQuota(v) {
   const n = Number(v);
   return Number.isInteger(n) && n >= 1 && n <= 500 ? n : undefined;
 }
+
+const LANG_ERROR = 'Choose English, Arabic or mixed.';
 
 const send = (res, r) => (r?.error ? res.status(r.status ?? 400).json({ error: r.error }) : res.json(r ?? { ok: true }));
 
@@ -97,8 +102,16 @@ export function buildApp() {
 
   const autoAssigned = (u) => u.role === 'trainee' && TRAINING.assignment.enabled;
   app.get('/api/tickets', anyUser, async (req, res) => {
-    const { tickets, incoming, notice } = await listOpenTickets(req.user);
-    res.json({ tickets, incoming, notice, autoAssigned: autoAssigned(req.user), serverNow: nowIso(), maxOpenTabs: TRAINING.simulator.maxOpenTabs, extensionReasons: extensionReasons() });
+    const { tickets, incoming, notice, assessment } = await listOpenTickets(req.user);
+    res.json({ tickets, incoming, notice, assessment, autoAssigned: autoAssigned(req.user), serverNow: nowIso(), maxOpenTabs: TRAINING.simulator.maxOpenTabs, extensionReasons: extensionReasons() });
+  });
+  // The candidate is ready: the clock starts and customers begin to arrive.
+  app.post('/api/assessment/start', anyUser, async (req, res) => {
+    send(res, await startAssessment(req.user));
+  });
+  // An untimed practice customer before the assessment starts. Never graded.
+  app.post('/api/practice', anyUser, async (req, res) => {
+    send(res, await createPractice(req.user, req.body?.lang));
   });
   app.post('/api/tickets', anyUser, async (req, res) => {
     // Trainees do not pick tickets. They arrive on their own, see deliverTickets in tickets.js.
@@ -220,9 +233,16 @@ export function buildApp() {
   const categoryIn = (c, lang) => (lang === 'ar' ? { ...c, ...CATEGORIES_AR[c.slug] } : c);
   const articleMeta = (a) => ({ slug: a.slug, category: a.category, title: a.title, description: a.description });
 
-  app.get('/api/kb', anyUser, (req, res) => {
+  // Whether "Ask the Knowledge Hub" is on for this person. Admins always have it. For a candidate,
+  // their assessment decides. Search and the articles are always available.
+  const assistantAllowed = async (user) => user.role === 'admin' || (await candidateState(user)).kbAssistant;
+  app.get('/api/kb', anyUser, async (req, res) => {
     const lang = kbLang(req);
-    res.json({ categories: CATEGORIES.map((c) => categoryIn(c, lang)), articles: ARTICLES.map((a) => articleMeta(inLang(a, lang))) });
+    res.json({
+      categories: CATEGORIES.map((c) => categoryIn(c, lang)),
+      articles: ARTICLES.map((a) => articleMeta(inLang(a, lang))),
+      assistant: await assistantAllowed(req.user),
+    });
   });
   app.get('/api/kb/search', anyUser, async (req, res) => {
     const q = String(req.query.q ?? '').trim().slice(0, 120);
@@ -236,10 +256,13 @@ export function buildApp() {
     const q = String(req.body?.q ?? '').trim().slice(0, 400);
     if (q.length < 3) return res.status(400).json({ error: 'Type a question first.' });
     const lang = req.body?.lang === 'ar' ? 'ar' : 'en';
+    if (!(await assistantAllowed(req.user))) return res.status(403).json({ error: 'Ask the Knowledge Hub is not available in this assessment. Use search or browse the articles.' });
     const t = await activeTicket(req);
     if (t && (await logKbAsk(t, q)).limit) {
       return res.status(429).json({ error: 'You have asked the most questions allowed on this ticket. Use search or browse the articles.' });
     }
+    // Every question a candidate asks during their assessment is counted for the admin.
+    if (req.user.role === 'trainee' && req.user.assessment_started_at) await db.run('UPDATE users SET kb_asks=kb_asks+1 WHERE id=?', req.user.id);
     try {
       res.json(await askKb(q, lang));
     } catch (err) {
@@ -274,16 +297,33 @@ export function buildApp() {
     res.json({ generatedPasswordInUse: hasGeneratedAdminPassword(), aiWarnings: aiSetupWarnings() });
   });
   app.get('/api/admin/trainees', admin, async (req, res) => {
+    await expireDueAssessments();
     const rows = await db.all(
       `SELECT u.id, u.username, u.display_name AS "displayName", u.status, u.cohort, u.ticket_quota AS "ticketQuota", u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt",
-              (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.status NOT IN ('creating','queued')) AS tickets,
+              u.assessment_id AS "assessmentId", a.name AS "assessmentName", u.assessment_started_at AS "startedAt", u.assessment_ends_at AS "endsAt", u.kb_asks AS "kbAsks", u.ticket_lang AS "ticketLang",
+              (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.practice=0 AND t.status NOT IN ('creating','queued')) AS tickets,
+              (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.practice=0 AND t.status NOT IN ('creating','queued') AND t.ctx_json NOT LIKE '%"handover":%') AS "itemTickets",
+              (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.practice=0 AND t.status IN ('open','creating')) AS "openTickets",
               (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL) AS graded,
               (SELECT ROUND(AVG(t.score)) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL) AS "avgScore",
               (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.expires_at>?) AS "signedIn"
-       FROM users u WHERE u.role='trainee' ORDER BY u.id DESC`,
+       FROM users u LEFT JOIN assessments a ON a.id=u.assessment_id WHERE u.role='trainee' ORDER BY u.id DESC`,
       nowIso(),
     );
-    res.json({ trainees: rows });
+    const now = Date.now();
+    const total = (r) => (r.assessmentId ? null : r.ticketQuota === null || r.ticketQuota === undefined ? null : Number(r.ticketQuota));
+    res.json({
+      trainees: await Promise.all(rows.map(async (r) => {
+        const items = r.assessmentId ? (await candidateState({ assessment_id: r.assessmentId })).total : total(r);
+        const timeUp = Boolean(r.endsAt && now >= Date.parse(r.endsAt));
+        // An assessment counts its own tickets; handovers come on top of them.
+        const received = r.assessmentId ? Number(r.itemTickets) : Number(r.tickets);
+        const done = items !== null && received >= items && Number(r.openTickets) === 0;
+        // not_started, in_progress, time_up or finished.
+        const progress = !r.startedAt ? 'not_started' : timeUp ? 'time_up' : done ? 'finished' : 'in_progress';
+        return { ...r, kbAsks: Number(r.kbAsks ?? 0), assessmentTickets: items, assessmentReceived: r.assessmentId ? received : null, progress };
+      })),
+    });
   });
   app.post('/api/admin/trainees', admin, async (req, res) => {
     const names = (Array.isArray(req.body?.names) ? req.body.names : [])
@@ -293,8 +333,17 @@ export function buildApp() {
     if (!names.length) return res.status(400).json({ error: 'Enter at least one name.' });
     const quota = parseQuota(req.body?.ticketQuota);
     if (quota === undefined) return res.status(400).json({ error: QUOTA_ERROR });
+    const assessmentId = req.body?.assessmentId ? Number(req.body.assessmentId) : null;
+    if (assessmentId !== null && !(await listAssessments()).some((a) => a.id === assessmentId)) return res.status(400).json({ error: 'Choose an existing assessment.' });
+    const ticketLang = req.body?.ticketLang ?? 'mixed';
+    if (!TICKET_LANGS.includes(ticketLang)) return res.status(400).json({ error: LANG_ERROR });
     const created = [];
-    for (const n of names) created.push(await createTrainee(n, req.body?.cohort, req.user.username, quota));
+    for (const n of names) {
+      const t = await createTrainee(n, req.body?.cohort, req.user.username, quota);
+      if (assessmentId !== null) await assignAssessment(t.id, assessmentId, req.user);
+      if (ticketLang !== 'mixed') await db.run('UPDATE users SET ticket_lang=? WHERE id=?', ticketLang, t.id);
+      created.push(t);
+    }
     res.json({ created });
   });
   // How many tickets a trainee receives in total. Empty means no limit besides the daily one.
@@ -305,6 +354,20 @@ export function buildApp() {
     if (r.changes !== 1) return res.status(404).json({ error: 'Trainee not found.' });
     await audit(req.user.username, 'set_ticket_limit', `${req.params.id}: ${quota ?? 'none'}`);
     res.json({ ok: true, ticketQuota: quota });
+  });
+  // Which language a candidate's tickets are in: English only, Arabic only, or mixed.
+  app.post('/api/admin/trainees/:id/language', admin, async (req, res) => {
+    const lang = req.body?.ticketLang;
+    if (!TICKET_LANGS.includes(lang)) return res.status(400).json({ error: LANG_ERROR });
+    const r = await db.run("UPDATE users SET ticket_lang=? WHERE id=? AND role='trainee'", lang, Number(req.params.id));
+    if (r.changes !== 1) return res.status(404).json({ error: 'Trainee not found.' });
+    await audit(req.user.username, 'set_ticket_language', `${req.params.id}: ${lang}`);
+    res.json({ ok: true, ticketLang: lang });
+  });
+  // Which assessment a candidate takes. It cannot change once they have started.
+  app.post('/api/admin/trainees/:id/assessment', admin, async (req, res) => {
+    const id = req.body?.assessmentId ? Number(req.body.assessmentId) : null;
+    send(res, await assignAssessment(Number(req.params.id), id, req.user));
   });
   app.post('/api/admin/trainees/:id/access', admin, async (req, res) => {
     const u = await setTraineeAccess(Number(req.params.id), Boolean(req.body?.active), req.user.username);
@@ -366,6 +429,23 @@ export function buildApp() {
   });
   app.post('/api/admin/change-password', admin, async (req, res) => {
     send(res, await changeOwnPassword(req.user, req.body?.current, req.body?.next));
+  });
+  // ── Assessments ─────────────────────────────────────────────────────────────
+  app.get('/api/admin/assessments', admin, async (req, res) => {
+    res.json({ assessments: await listAssessments() });
+  });
+  app.post('/api/admin/assessments', admin, async (req, res) => {
+    send(res, await saveAssessment(null, req.body, req.user));
+  });
+  app.post('/api/admin/assessments/:id', admin, async (req, res) => {
+    send(res, await saveAssessment(Number(req.params.id), req.body, req.user));
+  });
+  app.post('/api/admin/assessments/:id/delete', admin, async (req, res) => {
+    send(res, await deleteAssessment(Number(req.params.id), req.user));
+  });
+  // The scenarios and customer moods an admin can put in an assessment.
+  app.get('/api/admin/scenarios', admin, (req, res) => {
+    res.json({ scenarios: scenarioCatalog(), moods: Object.entries(MOODS).map(([key, m]) => ({ key, label: m.label })) });
   });
   app.get('/api/admin/training-values', admin, (req, res) => {
     res.json({ values: listTrainingValues() });

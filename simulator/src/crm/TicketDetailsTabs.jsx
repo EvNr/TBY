@@ -15,7 +15,7 @@ import GroupsOutlined from '@mui/icons-material/GroupsOutlined';
 import HistoryToggleOffOutlined from '@mui/icons-material/HistoryToggleOffOutlined';
 import AddOutlined from '@mui/icons-material/AddOutlined';
 import { c } from '../theme.js';
-import { Amount, Dash, GrayChip, Kv, MerchantLogo, NotInTraining, Section, fmtDate, fmtDmyTime } from './common.jsx';
+import { Amount, Dash, GrayChip, Kv, MerchantLogo, NotInTraining, Section, fmtDate, fmtDmyTime, splitSx, splitLeftSx } from './common.jsx';
 import { logActivity } from '../api.js';
 
 export const PIPELINE = [
@@ -58,8 +58,8 @@ export function TicketTab({ ticket, user, onPickStage }) {
   const stageIndex = PIPELINE.findIndex(([k]) => k === ticket.stage);
   const finished = ticket.status !== 'open';
   return (
-    <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: 3, height: '100%', minHeight: 0 }}>
-      <Box sx={{ overflowY: 'auto', pr: 1.5, borderRight: `1px solid ${c.line}` }}>
+    <Box sx={splitSx('minmax(0, 1.2fr) minmax(0, 1fr)', 3)}>
+      <Box sx={splitLeftSx}>
         <Section title="Pipeline">
           <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
             {PIPELINE.map(([k, label], i) => (
@@ -86,7 +86,7 @@ export function TicketTab({ ticket, user, onPickStage }) {
         </Section>
         <Section title="General" collapsible defaultOpen={false}>
           <Kv label="Group">general</Kv>
-          <Kv label="Channel">Chat</Kv>
+          <Kv label="Channel">{ticket.channel === 'email' ? 'Email' : 'Chat'}</Kv>
         </Section>
         <Section title="Escalations" collapsible>
           <Kv label="Escalation reason">{esc?.reason ?? <Dash />}</Kv>
@@ -107,7 +107,7 @@ export function TicketTab({ ticket, user, onPickStage }) {
           <Kv label="Updated At">{fmtDmyTime(ticket.updatedAt)}</Kv>
         </Section>
       </Box>
-      <Box sx={{ overflowY: 'auto' }}>
+      <Box sx={{ overflowY: { xs: 'visible', lg: 'auto' } }}>
         <RelatedHistoryToggle value={side} onChange={setSide} />
         {side === 'Related' ? (
           <>
@@ -116,7 +116,7 @@ export function TicketTab({ ticket, user, onPickStage }) {
               <RoundIcon><PersonOutlineOutlined /></RoundIcon>
               <Box sx={{ minWidth: 0 }}>
                 <Typography sx={{ fontSize: 15 }}>{cust.name}</Typography>
-                <Typography component="div" sx={{ fontSize: 13.5, color: c.label, display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap' }}>
+                <Typography component="div" sx={{ fontSize: 13.5, color: c.label, display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap', overflowWrap: 'anywhere', minWidth: 0 }}>
                   {cust.email} <GrayChip label="SA" /> {cust.languageCode}
                 </Typography>
               </Box>
@@ -146,7 +146,7 @@ export function TicketTab({ ticket, user, onPickStage }) {
   );
 }
 
-function RelatedTickets({ ticket }) {
+function RelatedTickets({ ticket, simple = false }) {
   const [open, setOpen] = useState(null);
   const prev = ticket.account.previousTickets;
   const row = (key, title, sub, onClick) => (
@@ -162,17 +162,24 @@ function RelatedTickets({ ticket }) {
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
           <Typography sx={{ fontSize: 14.5 }}>{title}</Typography>
-          <Box component="span" sx={{ bgcolor: c.genChip, color: '#fff', fontSize: 12, fontWeight: 600, px: 0.75, borderRadius: 1 }}>General</Box>
+          {!simple && <Box component="span" sx={{ bgcolor: c.genChip, color: '#fff', fontSize: 12, fontWeight: 600, px: 0.75, borderRadius: 1 }}>General</Box>}
         </Box>
         <Typography sx={{ fontSize: 13, color: c.label }}>{sub}</Typography>
       </Box>
-      <MoreHoriz sx={{ color: c.label }} />
+      {!simple && <MoreHoriz sx={{ color: c.label }} />}
     </Box>
   );
   return (
     <>
-      <Caption a="CUSTOMER_TO_TICKET" b="TICKET" />
-      {row('current', 'Open session chat ticket', `${fmtDmyTime(ticket.openedAt)} · ${ticket.stageLabel}`)}
+      {simple ? (
+        <Typography sx={{ fontWeight: 600, fontSize: 15, mb: 0.75 }}>Previous tickets</Typography>
+      ) : (
+        <>
+          <Caption a="CUSTOMER_TO_TICKET" b="TICKET" />
+          {row('current', ticket.channel === 'email' ? 'Email ticket' : 'Open session chat ticket', `${fmtDmyTime(ticket.openedAt)} · ${ticket.stageLabel}`)}
+        </>
+      )}
+      {simple && prev.length === 0 && <Typography sx={{ color: c.label, fontSize: 14 }}>No previous tickets for this customer.</Typography>}
       {prev.map((p, i) =>
         row(i, p.title, `${fmtDmyTime(new Date(Date.now() - p.daysAgo * 86400000).toISOString())} · ${p.status}`, () => {
           logActivity(ticket.id, 'previous_ticket_open', `${p.title}, ${p.daysAgo} days ago`);
@@ -193,12 +200,20 @@ function RelatedTickets({ ticket }) {
   );
 }
 
-export function DetailsTab({ ticket }) {
+export function DetailsTab({ ticket, simple = false }) {
   const [side, setSide] = useState('Related');
   const cust = ticket.account.customer;
+  // Candidates only need the previous tickets.
+  if (simple) {
+    return (
+      <Box sx={{ overflowY: 'auto', height: '100%', maxWidth: 680 }}>
+        <RelatedTickets ticket={ticket} simple />
+      </Box>
+    );
+  }
   return (
-    <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.1fr) minmax(0, 1fr)', gap: 3, height: '100%', minHeight: 0 }}>
-      <Box sx={{ overflowY: 'auto', pr: 1.5, borderRight: `1px solid ${c.line}` }}>
+    <Box sx={splitSx('minmax(0, 1.1fr) minmax(0, 1fr)', 3)}>
+      <Box sx={splitLeftSx}>
         <Section title="General" collapsible>
           <Kv label="Country"><GrayChip label={cust.country} /></Kv>
           <Kv label="DeactivatedAt"><Dash /></Kv>
@@ -220,7 +235,7 @@ export function DetailsTab({ ticket }) {
           <Kv label="Previous assignee"><Dash /></Kv>
         </Section>
       </Box>
-      <Box sx={{ overflowY: 'auto' }}>
+      <Box sx={{ overflowY: { xs: 'visible', lg: 'auto' } }}>
         <RelatedHistoryToggle value={side} onChange={setSide} />
         {side === 'Related' ? <RelatedTickets ticket={ticket} /> : <Typography sx={{ textAlign: 'center', color: c.label, mt: 6, fontSize: 14 }}>No changes on this customer record.</Typography>}
       </Box>
@@ -232,7 +247,15 @@ function PurchaseCard({ p, onOpen }) {
   const statusText = { PAID: 'Paid', ACTIVE: 'Active', OVERDUE: 'Overdue', REFUNDED: 'Refunded' }[p.status] ?? p.status;
   const statusColor = { PAID: c.green, ACTIVE: c.blue, OVERDUE: c.red, REFUNDED: c.blue }[p.status] ?? c.label;
   const refunded = p.status === 'REFUNDED';
-  const paid = refunded ? p.receipt.refundedCard + p.receipt.refundedWallet : p.installments.filter((i) => i.status === 'PAID').reduce((s, i) => s + i.amount, 0);
+  // The processing fee is charged with installment 1, so it counts as paid once that installment is.
+  // The fee is part of what was paid only on receipts whose total includes it. Tickets made before
+  // that change keep their old receipt.
+  const r = p.receipt;
+  const feeInTotal = Math.abs(r.totalAmount - (r.orderTotal + r.collectionCharges + r.processingFee + r.shippingFee - r.refundedCard - r.refundedWallet - r.deductedFromPurchase)) < 0.01;
+  const firstPaid = feeInTotal && p.installments.some((i) => i.n === 1 && i.status === 'PAID');
+  const paid = refunded
+    ? p.receipt.refundedCard + p.receipt.refundedWallet
+    : Math.round((p.installments.filter((i) => i.status === 'PAID').reduce((s, i) => s + i.amount, 0) + (firstPaid ? (p.receipt.processingFee ?? 0) : 0)) * 100) / 100;
   const closed = p.status === 'PAID' || refunded;
   return (
     <Box
@@ -252,13 +275,13 @@ function PurchaseCard({ p, onOpen }) {
           <Typography sx={{ fontSize: 12.5, color: statusColor, fontWeight: 500 }}>{statusText}</Typography>
         </Box>
       </Box>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
         <Box><Amount value={paid} bold /><Typography sx={{ fontSize: 12.5, color: c.label }}>{refunded ? (p.receipt.refundedWallet && !p.receipt.refundedCard ? 'Refunded to wallet' : p.receipt.refundedWallet ? 'Refunded to card and wallet' : 'Refunded to card') : closed ? 'Fully paid' : 'Paid so far'}</Typography></Box>
         <Box sx={{ textAlign: 'right' }}><Amount value={refunded ? p.receipt.orderTotal : p.receipt.totalAmount} bold /><Typography sx={{ fontSize: 12.5, color: c.label }}>{refunded ? 'Order total' : 'Total amount'}</Typography></Box>
       </Box>
       <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(${p.installments.length}, 1fr)`, gap: 0.4, my: 1 }}>
         {p.installments.map((i) => (
-          <Box key={i.n} sx={{ height: 3, borderRadius: 2, bgcolor: i.status === 'OVERDUE' ? c.red : i.status === 'PAID' ? '#8D98A5' : c.line }} />
+          <Box key={i.n} sx={{ height: 3, borderRadius: 2, bgcolor: i.status === 'OVERDUE' ? c.red : i.status === 'PAUSED' ? c.orange : i.status === 'PAID' ? '#8D98A5' : c.line }} />
         ))}
       </Box>
       <Typography sx={{ fontSize: 13, fontWeight: 500 }}>{fmtDate(p.date)}</Typography>

@@ -15,7 +15,7 @@ export const isHosted = () => Boolean(process.env.DATABASE_URL || process.env.PO
 // Bump when the schema changes, so a hosted database re-runs the statements on its next cold start.
 // They are all IF NOT EXISTS, so a new column on an existing table also needs an
 // ALTER TABLE ... ADD COLUMN IF NOT EXISTS added to the list for Postgres.
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const toDollar = (sql) => {
   let n = 0;
@@ -119,6 +119,11 @@ const TABLES = (idColumn, realType) => [
     cohort TEXT NOT NULL DEFAULT '',
     ticket_quota INTEGER,
     arrival_claim TEXT,
+    assessment_id BIGINT,
+    assessment_started_at TEXT,
+    assessment_ends_at TEXT,
+    kb_asks INTEGER NOT NULL DEFAULT 0,
+    ticket_lang TEXT NOT NULL DEFAULT 'mixed',
     created_at TEXT NOT NULL,
     last_active_at TEXT
   )`,
@@ -154,6 +159,7 @@ const TABLES = (idColumn, realType) => [
     customer_typing INTEGER NOT NULL DEFAULT 0,
     nudges INTEGER NOT NULL DEFAULT 0,
     version INTEGER NOT NULL DEFAULT 0,
+    practice INTEGER NOT NULL DEFAULT 0,
     opened_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     finished_at TEXT
@@ -199,6 +205,14 @@ const TABLES = (idColumn, realType) => [
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, page)
   )`,
+  // A fixed set of tickets candidates are measured on. settings_json holds the tickets, time limit and tools.
+  `CREATE TABLE IF NOT EXISTS assessments (
+    id ${idColumn},
+    name TEXT NOT NULL,
+    settings_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS audit_log (
     id ${idColumn},
     ts TEXT NOT NULL,
@@ -207,6 +221,10 @@ const TABLES = (idColumn, realType) => [
     target TEXT NOT NULL DEFAULT ''
   )`,
 ];
+
+// Trainees who already had tickets before assessments existed count as started, so their work goes on.
+const LEGACY_STARTED = `UPDATE users SET assessment_started_at=created_at WHERE role='trainee' AND assessment_started_at IS NULL
+  AND EXISTS (SELECT 1 FROM tickets t WHERE t.user_id=users.id AND t.practice=0)`;
 
 // A local database made by an earlier version of the app lacks these columns.
 async function upgradeOldSqlite(d) {
@@ -220,6 +238,14 @@ async function upgradeOldSqlite(d) {
   const userColumns = (await d.all('PRAGMA table_info(users)', [])).map((c) => c.name);
   if (!userColumns.includes('ticket_quota')) await d.run('ALTER TABLE users ADD COLUMN ticket_quota INTEGER', []);
   if (!userColumns.includes('arrival_claim')) await d.run('ALTER TABLE users ADD COLUMN arrival_claim TEXT', []);
+  if (!userColumns.includes('assessment_id')) await d.run('ALTER TABLE users ADD COLUMN assessment_id BIGINT', []);
+  const addStarted = !userColumns.includes('assessment_started_at');
+  if (addStarted) await d.run('ALTER TABLE users ADD COLUMN assessment_started_at TEXT', []);
+  if (!userColumns.includes('assessment_ends_at')) await d.run('ALTER TABLE users ADD COLUMN assessment_ends_at TEXT', []);
+  if (!userColumns.includes('kb_asks')) await d.run('ALTER TABLE users ADD COLUMN kb_asks INTEGER NOT NULL DEFAULT 0', []);
+  if (!userColumns.includes('ticket_lang')) await d.run("ALTER TABLE users ADD COLUMN ticket_lang TEXT NOT NULL DEFAULT 'mixed'", []);
+  if (!columns.includes('practice')) await d.run('ALTER TABLE tickets ADD COLUMN practice INTEGER NOT NULL DEFAULT 0', []);
+  if (addStarted) await d.run(LEGACY_STARTED, []);
   await d.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_ref ON tickets(ref)', []);
 }
 
@@ -237,6 +263,17 @@ const POSTGRES_UPGRADES = [
   'ALTER TABLE users ADD COLUMN IF NOT EXISTS ticket_quota INTEGER',
   // Until when the next ticket arrival is claimed, so two polls never both deliver one.
   'ALTER TABLE users ADD COLUMN IF NOT EXISTS arrival_claim TEXT',
+  // The assessment a candidate takes, and when they started it and when its time runs out.
+  'ALTER TABLE users ADD COLUMN IF NOT EXISTS assessment_id BIGINT',
+  'ALTER TABLE users ADD COLUMN IF NOT EXISTS assessment_started_at TEXT',
+  'ALTER TABLE users ADD COLUMN IF NOT EXISTS assessment_ends_at TEXT',
+  // Questions a candidate asked the Knowledge Hub assistant during their assessment.
+  'ALTER TABLE users ADD COLUMN IF NOT EXISTS kb_asks INTEGER NOT NULL DEFAULT 0',
+  // Which language a candidate's tickets are in: en, ar, or mixed.
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS ticket_lang TEXT NOT NULL DEFAULT 'mixed'",
+  // A practice ticket: untimed and never graded, for exploring the CRM before the assessment.
+  'ALTER TABLE tickets ADD COLUMN IF NOT EXISTS practice INTEGER NOT NULL DEFAULT 0',
+  LEGACY_STARTED,
 ];
 
 // Every statement a Postgres database runs, in order. Exported for the migration test.

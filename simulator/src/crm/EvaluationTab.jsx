@@ -25,9 +25,9 @@ function Verdict({ passed, label }) {
 function AreaCard({ a, right }) {
   return (
     <Box sx={{ border: `1px solid ${c.line}`, borderRadius: 3, p: 1.75 }}>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 1, alignItems: 'center', mb: 0.5 }}>
-        <Typography sx={{ fontWeight: 600, fontSize: 15 }}>{a.label}</Typography>
-        <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center' }}>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 1, alignItems: 'center', mb: 0.5, flexWrap: 'wrap' }}>
+        <Typography sx={{ fontWeight: 600, fontSize: 15, minWidth: 0 }}>{a.label}</Typography>
+        <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flex: 'none' }}>
           {right}
           <Verdict passed={a.passed} />
         </Box>
@@ -117,6 +117,7 @@ export default function EvaluationTab({ ticket, onTicket, retryUrl }) {
         </Box>
         <Box sx={{ flex: 1, minWidth: 220 }}>
           <Typography sx={{ fontWeight: 700, fontSize: 19, color: scoreColor }}>{e.band}</Typography>
+          {e.cap?.applied && <Typography sx={{ fontSize: 13.5, fontWeight: 600, color: c.orange }}>Capped at {e.cap.limit}: the information given was wrong or incomplete</Typography>}
           <Typography sx={{ fontSize: 14, mt: 0.25 }}>{e.scenarioTitle}</Typography>
           <Typography sx={{ fontSize: 13.5, color: c.label }}>
             Customer: {e.moodLabel}, {e.lang === 'ar' ? 'Arabic' : 'English'}, {e.channel === 'email' ? 'Email' : 'Chat'}
@@ -124,6 +125,9 @@ export default function EvaluationTab({ ticket, onTicket, retryUrl }) {
         </Box>
       </Box>
       {e.critical && <Alert severity="error" sx={{ mb: 2 }}>A compliance check failed, so the final score is 0.</Alert>}
+      {e.noReply && <Alert severity="error" sx={{ mb: 2 }}>No real reply was sent to the customer (only empty, test or placeholder text), so all four areas failed.</Alert>}
+      {!e.critical && !e.noReply && e.cap?.applied && <Alert severity="warning" sx={{ mb: 2 }}>The information given to the customer was wrong or incomplete, so the score is capped at {e.cap.limit} out of 100. Without the cap it would be {e.cap.uncapped}.</Alert>}
+      {e.timeUp && <Alert severity="info" sx={{ mb: 2 }}>The assessment time ran out before this ticket was finished. It was submitted as it was and graded on what was done.</Alert>}
       <Typography sx={{ fontSize: 14.5, mb: 2.5 }}>{e.summary}</Typography>
 
       {e.understanding && (

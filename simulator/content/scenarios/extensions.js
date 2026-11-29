@@ -210,7 +210,7 @@ export default [
       return {
         purchases: [a.purchase, b.purchase],
         events: [...a.events, ...b.events, failed(a, 2, 2, 0, '8921 (default)'), failed(a, 2, 2, 5, '4412'), failed(b, 3, 3, 0, '8921 (default)'), failed(b, 3, 3, 5, '4412')],
-        patch: { collections: { currentOverdue: Math.max(a.purchase.currentOverdue, b.purchase.currentOverdue), overdueAmount: owed, principal: owed, totalOwed: owed } },
+        patch: { collections: { currentOverdue: Math.max(a.purchase.currentOverdue, b.purchase.currentOverdue), overdueAmount: owed } },
         ctx: { a: MERCHANTS.najma, b: MERCHANTS.rimal, amountA, amountB, days, feeA: extensionFee(amountA, days) },
       };
     },

@@ -27,7 +27,11 @@ export default function ManualAssessment({ ticket, manual, onSaved }) {
     return <Typography sx={{ color: c.label, fontSize: 14 }}>Manual assessment opens once the AI evaluation is ready, so both use the same form.</Typography>;
   }
   const critical = rows.some((r) => r.weight === null && verdicts[r.key] === false);
-  const score = critical ? 0 : rows.reduce((s, r) => s + (r.weight && verdicts[r.key] === true ? r.weight : 0), 0);
+  const sum = rows.reduce((s, r) => s + (r.weight && verdicts[r.key] === true ? r.weight : 0), 0);
+  // Same cap as the server: wrong or incomplete information, marked only when Resolution fails.
+  const capLimit = e.cap?.limit ?? 50;
+  const infoWrong = verdicts.resolution === false && verdicts.info_wrong === true;
+  const score = critical ? 0 : infoWrong ? Math.min(sum, capLimit) : sum;
   const complete = rows.every((r) => typeof verdicts[r.key] === 'boolean');
 
   async function save() {
@@ -68,6 +72,24 @@ export default function ManualAssessment({ ticket, manual, onSaved }) {
           </ToggleButtonGroup>
         </Box>
       ))}
+      {verdicts.resolution === false && (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.75, borderBottom: `1px solid ${c.line}` }}>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography sx={{ fontSize: 14, fontWeight: 500 }}>Information given was wrong or incomplete (caps the score at {capLimit})</Typography>
+            <Typography sx={{ fontSize: 12.5, color: e.cap?.triggered ? c.red : c.green }}>Evaluation: {e.cap?.triggered ? 'Yes' : 'No'}</Typography>
+          </Box>
+          <ToggleButtonGroup
+            size="small"
+            exclusive
+            value={verdicts.info_wrong ? 'yes' : 'no'}
+            onChange={(_, v) => v && setVerdicts((x) => ({ ...x, info_wrong: v === 'yes' }))}
+            aria-label="Information given was wrong or incomplete"
+          >
+            <ToggleButton value="yes" sx={{ px: 1.5, '&.Mui-selected': { bgcolor: c.redBg, color: c.red } }}>Yes</ToggleButton>
+            <ToggleButton value="no" sx={{ px: 1.5, '&.Mui-selected': { bgcolor: c.greenBg, color: c.green } }}>No</ToggleButton>
+          </ToggleButtonGroup>
+        </Box>
+      )}
       <Box
         component="textarea"
         value={note}

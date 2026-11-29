@@ -4,7 +4,9 @@
 // pillars (Issue Handling and Soft Skills, 50/50), plus 2 critical compliance checks. Tags about
 // calls, call recording, surveys and internal ticketing systems are left out because this simulator
 // is chat and email only and has none of them. Score = sum of passed area weights. A failed
-// compliance check makes the final score 0. Last checked against the live form on 2026-11-11.
+// compliance check makes the final score 0. Wrong or incomplete information (Resolution failed on
+// steps_or_information, or resolution_correct false) caps the score at 50. Last checked against the
+// live form on 2026-11-11.
 
 export const AREAS = [
   {
@@ -33,6 +35,11 @@ export const AREAS = [
         fail: 'Asked irrelevant or unnecessary questions that prolonged the interaction, asked for what the customer already gave, skipped a needed question, or assumed instead of clarifying.',
         pass: 'Probed only when needed, with clear, specific questions that moved the case toward resolution, and confirmed critical details before acting.',
       },
+      no_reply: {
+        label: 'No real reply to the customer',
+        fail: 'Sent no message that addresses the customer: only empty, test or placeholder text (for example "test", "asdf", "123", "lorem ipsum", "تجربة"), a single word, or only a greeting. A non-attempt fails every area.',
+        pass: '',
+      },
       other: { label: 'Other investigation gap', fail: 'Any other investigation gap.', pass: '' },
     },
   },
@@ -56,6 +63,11 @@ export const AREAS = [
         label: 'Setting expectations',
         fail: 'Set false expectations or made an unfulfillable promise, gave a wrong time frame, or set no clear next step.',
         pass: 'Set correct expectations, made only promises that can be kept, and gave clear next steps.',
+      },
+      no_reply: {
+        label: 'No real reply to the customer',
+        fail: 'Sent no message that addresses the customer: only empty, test or placeholder text (for example "test", "asdf", "123", "lorem ipsum", "تجربة"), a single word, or only a greeting. A non-attempt fails every area.',
+        pass: '',
       },
       other: { label: 'Other resolution gap', fail: 'Any other resolution gap.', pass: '' },
     },
@@ -81,6 +93,12 @@ export const AREAS = [
         fail: 'Used an unprofessional, over-friendly or over-positive tone that dismissed the concern.',
         pass: 'Acknowledged concerns without dismissing or exaggerating them, and stayed professional whatever the customer\'s behaviour.',
       },
+      no_reply: {
+        label: 'No real reply to the customer',
+        fail: 'Sent no message that addresses the customer: only empty, test or placeholder text (for example "test", "asdf", "123", "lorem ipsum", "تجربة"), a single word, or only a greeting. A non-attempt fails every area.',
+        pass: '',
+      },
+      other: { label: 'Other tone gap', fail: 'Any other tone of voice gap.', pass: '' },
     },
   },
   {
@@ -108,6 +126,11 @@ export const AREAS = [
         label: 'Filler messages',
         fail: 'Sent filler messages that added no value: no investigation findings, current status, next step or empathy.',
         pass: 'Kept every message focused on solving the issue and on soft skills, without filler.',
+      },
+      no_reply: {
+        label: 'No real reply to the customer',
+        fail: 'Sent no message that addresses the customer: only empty, test or placeholder text (for example "test", "asdf", "123", "lorem ipsum", "تجربة"), a single word, or only a greeting. A non-attempt fails every area.',
+        pass: '',
       },
       other: { label: 'Other soft skills gap', fail: 'Any other soft skills gap.', pass: '' },
     },
@@ -164,6 +187,15 @@ export function frameworkText() {
     lines.push('');
   }
   return lines.join('\n');
+}
+
+// Wrong or incomplete information caps the ticket score, so accuracy weighs more than the other areas.
+// The AI grade and the manual grade both compute the final score here.
+export const INFO_CAP = 50;
+export function finalScore({ sum, critical, infoWrong }) {
+  const applied = !critical && Boolean(infoWrong) && sum > INFO_CAP;
+  const score = critical ? 0 : applied ? INFO_CAP : sum;
+  return { score, band: critical ? 'Critical failure' : gradeBand(score), critical, cap: { triggered: Boolean(infoWrong), applied, limit: INFO_CAP, uncapped: sum } };
 }
 
 export function gradeBand(score) {

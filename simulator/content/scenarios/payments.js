@@ -309,7 +309,7 @@ export default [
       return {
         purchases: [p],
         events,
-        patch: { collections: { currentOverdue: p.currentOverdue, historicalOverdue: p.historicalOverdue, lastCall: 'No answer', overdueAmount: p.amountDue, principal: p.amountDue, totalOwed: p.amountDue } },
+        patch: { collections: { currentOverdue: p.currentOverdue, historicalOverdue: p.historicalOverdue, lastCall: 'No answer', overdueAmount: p.amountDue } },
         ctx: { merchant: MERCHANTS.ward, amount: p.installments[1].amount, overdue: p.amountDue },
       };
     },
@@ -502,7 +502,7 @@ export default [
       return {
         purchases: [o.purchase],
         events,
-        patch: { collections: { currentOverdue: p.currentOverdue, historicalOverdue: p.historicalOverdue, overdueAmount: p.amountDue, principal: p.amountDue, totalOwed: p.amountDue } },
+        patch: { collections: { currentOverdue: p.currentOverdue, historicalOverdue: p.historicalOverdue, overdueAmount: p.amountDue } },
         previous: prevTicket(
           k,
           9,

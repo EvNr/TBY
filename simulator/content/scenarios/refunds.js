@@ -1,13 +1,14 @@
 // refunds.js: scenarios for the BNPL Refunds article.
 
 import { TRAINING as T } from '../training-config.js';
-import { MERCHANTS, money, prevTicket } from '../kit.js';
+import { MERCHANTS, money, prevTicket, receiptTotal } from '../kit.js';
 
 const KB = 'bnpl-refunds';
 const N = T.product.payments;
 const cardSla =`${T.refunds.cardMinWorkingDays}-${T.refunds.cardMaxWorkingDays} working days`;
 
 // Whole order returned: the unpaid installments are cancelled first, what was already paid goes back.
+// The service fee is not refunded, so the receipt total of a fully returned order is the fee.
 function fullReturn(o, to = 'card') {
   const p = o.purchase;
   const paid = p.installments.filter((i) => i.status === 'PAID').reduce((s, i) => s + i.amount, 0);
@@ -17,7 +18,7 @@ function fullReturn(o, to = 'card') {
   p.receipt.deductedFromPurchase = unpaid;
   if (to === 'wallet') p.receipt.refundedWallet = paid;
   else p.receipt.refundedCard = paid;
-  p.receipt.totalAmount = 0;
+  p.receipt.totalAmount = receiptTotal(p.receipt);
   return { paid, unpaid };
 }
 
@@ -143,7 +144,8 @@ export default [
     title: 'Partial refund lowered the installments',
     build(k) {
       const total = 400;
-      const item = 100;
+      // An item value that splits evenly over the unpaid installments, so they add up exactly.
+      const item = 120;
       const o = k.pay4({ merchant: MERCHANTS.tala, total, startDaysAgo: 20, paid: 1 });
       const p = o.purchase;
       const each = p.installments[0].amount;
@@ -152,7 +154,7 @@ export default [
       const upcoming = p.installments.filter((i) => i.status === 'UPCOMING');
       const newEach = Math.round((left / upcoming.length) * 100) / 100;
       p.receipt.deductedFromPurchase = item;
-      p.receipt.totalAmount = newTotal;
+      p.receipt.totalAmount = receiptTotal(p.receipt);
       upcoming.forEach((i) => (i.amount = newEach));
       const events = [
         ...o.events,
@@ -163,7 +165,7 @@ export default [
           details: [['Destination', 'Upcoming installments'], ['New order total', `${money(newTotal)} SAR`], ['New installment', `${money(newEach)} SAR`]],
         }),
       ];
-      return { purchases: [p], events, ctx: { merchant: MERCHANTS.tala, total, item, each, newTotal, left, unpaid: upcoming.length, newEach } };
+      return { purchases: [p], events, ctx: { merchant: MERCHANTS.tala, total, item, each, newTotal, left, unpaid: upcoming.length, newEach, fee: p.receipt.processingFee, totalAmount: p.receipt.totalAmount } };
     },
     brief: (c) => `You returned one item worth ${c.item} SAR from your ${c.total} SAR ${c.merchant.name} order and kept the rest. The store says it refunded you, but no money reached your card. Your next payments in the app now say ${c.newEach} SAR instead of ${c.each} SAR and you do not understand why. You expected the ${c.item} SAR to come back to your card.`,
     knows: (c) => [
@@ -179,7 +181,10 @@ export default [
     goal: () => 'You understand the new numbers and know whether to expect anything on your card.',
     investigate: (c) => [
       `Events on that order: the REFUND event of ${c.item} SAR applied to the upcoming installments`,
-      `The order tab: Payment plan with ${c.unpaid} upcoming installments of ${c.newEach} SAR, Receipt with ${c.item} SAR deducted from purchase and a total amount of ${c.newTotal} SAR`,
+      // c.fee is missing on tickets made before the receipt total included the fee.
+      c.fee === undefined
+        ? `The order tab: Payment plan with ${c.unpaid} upcoming installments of ${money(c.newEach)} SAR, Receipt with ${c.item} SAR deducted from purchase and a total amount of ${c.newTotal} SAR`
+        : `The order tab: Payment plan with ${c.unpaid} upcoming installments of ${money(c.newEach)} SAR, Receipt with ${c.item} SAR deducted from purchase and a total amount of ${money(c.totalAmount)} SAR (the ${c.newTotal} SAR order after the return plus the ${money(c.fee)} SAR processing fee charged at checkout)`,
     ],
     expected: (c) => [
       'Explains the refund was applied to the unpaid installments first, which lowered each upcoming payment, so nothing goes back to the card',

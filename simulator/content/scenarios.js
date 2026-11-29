@@ -4,6 +4,7 @@
 // articles.js and training-config.js, so customers and grader stay consistent with the KB.
 
 import { PERSONAS, makeKit, pick } from './kit.js';
+import { TRAINING } from './training-config.js';
 import overview from './scenarios/overview.js';
 import rejections from './scenarios/rejections.js';
 import payments from './scenarios/payments.js';
@@ -18,7 +19,7 @@ export { MERCHANTS } from './kit.js';
 export const MOODS = {
   confused_fast: {
     label: 'Barely understands, types fast and makes mistakes',
-    reply: { instant: 0.45, fast: 0.4, cps: 6 },
+    reply: { instant: 0.5, fast: 0.4, cps: 10 },
     followUp: { chance: 0.5, minSec: 180, maxSec: 300 },
     en: 'You barely understand how this works. You type fast and carelessly: typos, missing words, no punctuation, sometimes a wrong word. You often misread what the agent just said and ask again. Short simple explanations help you. Long ones lose you.',
     ar: 'أنت بالكاد تفهم الموضوع وتكتب بسرعة وبدون انتباه: أخطاء إملائية وكلمات ناقصة وبدون علامات ترقيم، وأحيانًا كلمة غلط. غالبًا تفهم كلام الموظف غلط وتعيد السؤال. الشرح القصير البسيط يساعدك والطويل يضيّعك.',
@@ -29,7 +30,7 @@ export const MOODS = {
   },
   mad_rush: {
     label: 'Mad and in a rush',
-    reply: { instant: 0.6, fast: 0.35, cps: 6 },
+    reply: { instant: 0.65, fast: 0.3, cps: 10 },
     followUp: { chance: 0.9, minSec: 180, maxSec: 240 },
     en: 'You are angry and in a real hurry. Short sharp messages. You want the answer now, you dislike being asked things twice, and you may say this is unacceptable. You never swear or insult anyone personally. You calm down a little only if the agent acknowledges you and is clear and quick.',
     ar: 'أنت معصب ومستعجل فعلًا. رسائلك قصيرة وحادة. تبغى الجواب الحين، وتكره إنك تنسأل نفس السؤال مرتين، وممكن تقول هذا مو مقبول. ما تسب ولا تهين أحد. تهدأ شوي فقط لو الموظف قدّر وضعك وكان واضح وسريع.',
@@ -40,7 +41,7 @@ export const MOODS = {
   },
   calm_kind: {
     label: 'Calm with a good attitude',
-    reply: { instant: 0.2, fast: 0.45, cps: 4 },
+    reply: { instant: 0.3, fast: 0.5, cps: 8 },
     followUp: { chance: 0.1, minSec: 420, maxSec: 720 },
     en: 'You are calm, polite and appreciative. You explain clearly and answer questions. You thank the agent, and accept clear answers even when they are not what you hoped for.',
     ar: 'أنت هادئ ومحترم وتقدّر المساعدة. تشرح بوضوح وتجاوب على الأسئلة وتشكر الموظف، وتتقبل الإجابة الواضحة حتى لو ما كانت اللي تتمناها.',
@@ -51,7 +52,7 @@ export const MOODS = {
   },
   worried: {
     label: 'Worried and anxious',
-    reply: { instant: 0.45, fast: 0.4, cps: 4.5 },
+    reply: { instant: 0.45, fast: 0.4, cps: 8 },
     followUp: { chance: 0.6, minSec: 180, maxSec: 360 },
     en: 'You are anxious about money and about your record. You ask "will this affect me?" and need reassurance, but only true reassurance helps you. Vague answers make you more worried.',
     ar: 'أنت قلقان على فلوسك وسجلك. تسأل "بيأثر علي؟" وتحتاج طمأنة، لكن الطمأنة الصادقة بس هي اللي تريحك. الكلام العام يزيد قلقك.',
@@ -63,7 +64,7 @@ export const MOODS = {
   },
   sceptical: {
     label: 'Polite but sceptical',
-    reply: { instant: 0.25, fast: 0.45, cps: 4 },
+    reply: { instant: 0.3, fast: 0.5, cps: 8 },
     followUp: { chance: 0.35, minSec: 240, maxSec: 480 },
     en: 'You are polite but do not take things at face value. You ask for specifics: exact amounts, dates and why. If the agent is vague or contradicts themselves, you point it out calmly.',
     ar: 'أنت محترم لكن ما تصدق أي كلام بسهولة. تطلب التفاصيل: المبلغ بالضبط والتاريخ والسبب. لو الموظف كان عام أو ناقض نفسه تنبهه بهدوء.',
@@ -74,20 +75,21 @@ export const MOODS = {
   },
 };
 
-// How long the customer takes to come back to the chat after the agent writes. Real customers are
-// sometimes right there and sometimes away for a few minutes. Never more than 5 minutes.
-const REPLY_WINDOWS = { instant: [3, 15], fast: [15, 75], slow: [75, 300] };
+// How long the customer takes to come back to the chat after the agent writes. Usually within a few
+// seconds, sometimes a little longer. Never more than 25 seconds, so with typing a reply lands within 45.
+const REPLY_WINDOWS = { instant: [2, 6], fast: [6, 14], slow: [14, 25] };
 export function planReplyDelay(moodKey, rng = Math.random) {
-  const r = MOODS[moodKey]?.reply ?? { instant: 0.35, fast: 0.4 };
+  const r = MOODS[moodKey]?.reply ?? { instant: 0.4, fast: 0.45 };
   const roll = rng();
   const [min, max] = roll < r.instant ? REPLY_WINDOWS.instant : roll < r.instant + r.fast ? REPLY_WINDOWS.fast : REPLY_WINDOWS.slow;
   return Math.round((min + rng() * (max - min)) * 1000);
 }
 
-// How long the typing indicator shows before the message lands, from the length and how fast this person types.
+// How long the typing indicator shows before the message lands, from the length and how fast this
+// person types. Always at least 3 seconds, so it shows first, and at most 15.
 export function typingMs(moodKey, text) {
-  const cps = MOODS[moodKey]?.reply?.cps ?? 4.5;
-  return Math.round(Math.min(40000, Math.max(2000, (String(text).length / cps) * 1000)));
+  const cps = MOODS[moodKey]?.reply?.cps ?? 8;
+  return Math.round(Math.min(15000, Math.max(3000, (String(text).length / cps) * 1000)));
 }
 
 // Decides, once per wait, whether this customer will chase the agent, and when.
@@ -122,7 +124,8 @@ export function createCustomer({ excludeScenarios = [], excludeMoods = [], exclu
   const moodKeys = Object.keys(MOODS);
   const moodPool = moodKeys.filter((m) => !excludeMoods.includes(m));
   const mood = typeof moodKey === 'string' && Object.hasOwn(MOODS, moodKey) ? moodKey : pick(moodPool.length ? moodPool : moodKeys);
-  const lang = forcedLang === 'en' || forcedLang === 'ar' ? forcedLang : pick(['en', 'ar']);
+  // Mixed language leans English, as set in training-config.js.
+  const lang = forcedLang === 'en' || forcedLang === 'ar' ? forcedLang : Math.random() < TRAINING.simulator.englishShare ? 'en' : 'ar';
   const personas = PERSONAS.filter((p) => !excludeNames.includes(`${p.first} ${p.middle} ${p.last}`.toUpperCase()));
   const persona = pick(personas.length ? personas : PERSONAS);
 

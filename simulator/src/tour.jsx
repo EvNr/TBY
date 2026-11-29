@@ -1,8 +1,9 @@
-// tour.jsx: the guided tours of the CRM and the Knowledge Hub.
-// The CRM tour runs before handling begins: no ticket arrives until it is finished, and a practice
-// ticket fills the screen meanwhile. The first run cannot be skipped. At the end the trainee can run
-// it once more, and that run can be skipped. On a later sign-in they are asked once whether to see it
-// again, and after that it is never offered.
+// tour.jsx: the guided tours of the CRM and the Knowledge Hub. The steps are in tourText.js, in
+// English and Arabic.
+// The CRM tour runs before the assessment: it must be finished before the candidate can start, and a
+// practice ticket fills the screen meanwhile. The first run cannot be skipped. At the end the candidate
+// can run it once more, and that run can be skipped. On a later sign-in they are asked once whether to
+// see it again, and after that it is never offered.
 // An admin can preview a tour by adding ?tour=1 to the URL.
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Box from '@mui/material/Box';
@@ -18,6 +19,14 @@ import { api } from './api.js';
 const DARK = '#1F1F1F';
 const PAD = 6;
 const CARD_W = 340;
+
+const UI = {
+  en: { of: (i, n) => `${i} of ${n}`, skip: 'Skip tour', repeat: 'Run it once more', back: 'Back', next: 'Next', done: 'Done', label: 'Guided tour',
+    offerTitle: 'See the tour again?', offer: (page) => `A short walk through ${page === 'kb' ? 'the Knowledge Hub' : 'the CRM'}. This is the last time it will be offered.`, no: 'No, thanks', yes: 'Show the tour' },
+  ar: { of: (i, n) => `${i} من ${n}`, skip: 'تخطَّ الجولة', repeat: 'أعد الجولة مرة أخرى', back: 'السابق', next: 'التالي', done: 'تم', label: 'جولة إرشادية',
+    offerTitle: 'هل تريد مشاهدة الجولة مرة أخرى؟', offer: (page) => `جولة قصيرة في ${page === 'kb' ? 'مركز المعرفة' : 'نظام إدارة العملاء'}. هذه آخر مرة تُعرض فيها.`, no: 'لا، شكرًا', yes: 'اعرض الجولة' },
+};
+const ui = (lang) => UI[lang === 'ar' ? 'ar' : 'en'];
 
 // The first element for a target that is actually on screen. Hidden ticket tabs share the same
 // targets but have no size.
@@ -46,7 +55,8 @@ function cardPosition(rect) {
 
 // onRepeat, when given, offers "Run the tour once more" on the last step. canSkip false hides
 // "Skip tour" and ignores Escape, so the steps must be walked to the end.
-export function Tour({ steps, onClose, onRepeat, doneLabel = 'Done', canSkip = true }) {
+export function Tour({ steps, onClose, onRepeat, doneLabel, canSkip = true, lang = 'en' }) {
+  const u = ui(lang);
   const [i, setI] = useState(0);
   const [rect, setRect] = useState(null);
   const step = steps[i];
@@ -91,7 +101,7 @@ export function Tour({ steps, onClose, onRepeat, doneLabel = 'Done', canSkip = t
   if (!step) return null;
   const pos = cardPosition(rect);
   return (
-    <Box role="dialog" aria-modal="true" aria-label="Guided tour" sx={{ position: 'fixed', inset: 0, zIndex: 2000 }} dir="ltr">
+    <Box role="dialog" aria-modal="true" aria-label={u.label} sx={{ position: 'fixed', inset: 0, zIndex: 2000 }}>
       {/* Blocks clicks on the page while the tour is open. */}
       <Box sx={{ position: 'absolute', inset: 0, bgcolor: rect ? 'transparent' : 'rgba(15,15,20,.6)' }} />
       {rect && (
@@ -102,19 +112,20 @@ export function Tour({ steps, onClose, onRepeat, doneLabel = 'Done', canSkip = t
           }}
         />
       )}
-      <Paper elevation={10} sx={{ position: 'absolute', top: pos.top, left: pos.left, width: pos.width, borderRadius: 3, p: 2.25 }}>
-        <Typography sx={{ fontSize: 12.5, color: '#777', mb: 0.5 }}>{i + 1} of {steps.length}</Typography>
+      {/* The card scrolls inside the screen, so Next is always reachable on a short screen. */}
+      <Paper elevation={10} dir={lang === 'ar' ? 'rtl' : 'ltr'} sx={{ position: 'absolute', top: pos.top, left: pos.left, width: pos.width, maxHeight: `calc(100vh - ${pos.top}px - 16px)`, overflowY: 'auto', borderRadius: 3, p: 2.25 }}>
+        <Typography sx={{ fontSize: 12.5, color: '#777', mb: 0.5 }}>{u.of(i + 1, steps.length)}</Typography>
         <Typography sx={{ fontWeight: 600, fontSize: 16.5, mb: 0.75 }}>{step.title}</Typography>
         <Typography sx={{ fontSize: 14.5, lineHeight: 1.5, whiteSpace: 'pre-line' }}>{step.body}</Typography>
         <Box sx={{ display: 'flex', alignItems: 'center', mt: 2, gap: 1, flexWrap: 'wrap' }}>
-          {!last && canSkip && <Button onClick={onClose} sx={{ color: '#666', px: 1, minWidth: 0 }}>Skip tour</Button>}
+          {!last && canSkip && <Button onClick={onClose} sx={{ color: '#666', px: 1, minWidth: 0 }}>{u.skip}</Button>}
           {last && onRepeat && (
-            <Button onClick={() => { setI(0); onRepeat(); }} sx={{ color: DARK, px: 1, minWidth: 0 }}>Run it once more</Button>
+            <Button onClick={() => { setI(0); onRepeat(); }} sx={{ color: DARK, px: 1, minWidth: 0 }}>{u.repeat}</Button>
           )}
           <Box sx={{ flex: 1 }} />
-          {i > 0 && <Button onClick={() => setI(i - 1)} sx={{ color: DARK }}>Back</Button>}
+          {i > 0 && <Button onClick={() => setI(i - 1)} sx={{ color: DARK }}>{u.back}</Button>}
           <Button variant="contained" autoFocus onClick={() => (last ? onClose() : setI(i + 1))} sx={{ bgcolor: DARK, '&:hover': { bgcolor: '#000' } }}>
-            {last ? doneLabel : 'Next'}
+            {last ? doneLabel ?? u.done : u.next}
           </Button>
         </Box>
       </Paper>
@@ -128,7 +139,8 @@ export function Tour({ steps, onClose, onRepeat, doneLabel = 'Done', canSkip = t
 // start on its own. ?tour=1 previews a tour, for admins only, and records nothing.
 // onRunning(running, firstRun) also says whether this is the mandatory first run. onFirstRunDone runs
 // when it ends, so the CRM can drop its "take the tour" screen at once.
-export function TourHost({ page, steps, ready, onRunning, onFirstRunDone, doneLabel, isAdmin = false, startSignal = 0 }) {
+export function TourHost({ page, steps, ready, onRunning, onFirstRunDone, doneLabel, isAdmin = false, startSignal = 0, lang = 'en' }) {
+  const u = ui(lang);
   const [mode, setMode] = useState(null);
   const [running, setRunning] = useState(false);
   const [offer, setOffer] = useState(false);
@@ -137,7 +149,6 @@ export function TourHost({ page, steps, ready, onRunning, onFirstRunDone, doneLa
   const [skippable, setSkippable] = useState(true);
   const firstRun = useRef(false);
   const [firstActive, setFirstActive] = useState(false);
-  const firstDone = useRef(false);
   const started = useRef(false);
 
   // Retried a few times, so one failed request does not leave the trainee without their tour.
@@ -188,8 +199,10 @@ export function TourHost({ page, steps, ready, onRunning, onFirstRunDone, doneLa
     }
   }, [ready, mode, isAdmin, startFirstRun]);
 
+  // The buttons that send a signal show only while the server still counts the tour as not done, for
+  // example when the "done" request was lost. Running it again posts "done" again.
   useEffect(() => {
-    if (startSignal > 0 && !running && !firstDone.current) startFirstRun();
+    if (startSignal > 0 && !running) startFirstRun();
     // Only a new signal starts a run.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startSignal]);
@@ -197,7 +210,6 @@ export function TourHost({ page, steps, ready, onRunning, onFirstRunDone, doneLa
   const finishFirstRun = () => {
     if (!firstRun.current) return;
     firstRun.current = false;
-    firstDone.current = true;
     setFirstActive(false);
     // For the CRM, tickets start arriving after this.
     post('done');
@@ -224,49 +236,17 @@ export function TourHost({ page, steps, ready, onRunning, onFirstRunDone, doneLa
 
   return (
     <>
-      {running && <Tour steps={steps} onClose={close} onRepeat={repeatable ? repeat : null} doneLabel={doneLabel} canSkip={skippable} />}
-      <Dialog open={offer} onClose={() => answer(false)} maxWidth="xs" fullWidth>
-        <DialogTitle sx={{ fontWeight: 600 }}>See the tour again?</DialogTitle>
+      {running && <Tour steps={steps} onClose={close} onRepeat={repeatable ? repeat : null} doneLabel={doneLabel} canSkip={skippable} lang={lang} />}
+      <Dialog open={offer} onClose={() => answer(false)} maxWidth="xs" fullWidth dir={lang === 'ar' ? 'rtl' : 'ltr'}>
+        <DialogTitle sx={{ fontWeight: 600 }}>{u.offerTitle}</DialogTitle>
         <DialogContent>
-          <Typography sx={{ fontSize: 14.5 }}>
-            A short walk through {page === 'kb' ? 'the Knowledge Hub' : 'the CRM'}. This is the last time it will be offered.
-          </Typography>
+          <Typography sx={{ fontSize: 14.5 }}>{u.offer(page)}</Typography>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
-          <Button onClick={() => answer(false)} sx={{ color: DARK }}>No, thanks</Button>
-          <Button variant="contained" onClick={() => answer(true)} sx={{ bgcolor: DARK, '&:hover': { bgcolor: '#000' } }}>Show the tour</Button>
+          <Button onClick={() => answer(false)} sx={{ color: DARK }}>{u.no}</Button>
+          <Button variant="contained" onClick={() => answer(true)} sx={{ bgcolor: DARK, '&:hover': { bgcolor: '#000' } }}>{u.yes}</Button>
         </DialogActions>
       </Dialog>
     </>
   );
 }
-
-export const CRM_TOUR = [
-  {
-    title: 'Welcome to the CRM',
-    body: 'A short tour before your first customer. The ticket on screen is a practice ticket, so nothing you see here counts.\n\nThen real customers keep coming to you on their own, a few minutes apart, up to three at once. When you finish one, the next can arrive soon after.',
-  },
-  { target: '[data-tour="ticket-tab"]', title: 'One tab, one customer', body: 'Each tab at the top is a separate customer. A red dot means they wrote something you have not read yet. Each ticket also has its own link.' },
-  { target: '[data-tour="timer"]', title: 'Customer waiting', body: 'This timer appears when the customer writes and you have not replied yet. It counts from their first unanswered message, turns orange after 2 minutes and red after 4, and disappears when you reply.' },
-  { target: '[data-tour="stage"]', title: 'Ticket status', body: 'Change the status here. Pending and Hold keep the ticket with you. Resolved, Closed or Escalated finish it and close the chat, so finish only when the customer is fully handled.' },
-  { target: '[data-tour="chat"]', title: 'The conversation', body: 'The chat or email with the customer. Grey lines are system events, which you can hide with the filter button.\n\nSome tickets are handovers: the customer came back after another agent resolved the ticket. A summary, the earlier conversation and the notes are at the top. Read them first.' },
-  { target: '[data-tour="composer"]', title: 'Reply or add a note', body: 'Chat goes to the customer. Note is internal, and the customer never sees it.\n\nEmail customers do not write back, so answer everything in one complete email.' },
-  { title: 'Automatic messages', body: 'When a chat is assigned to you, the CRM greets the customer in your name. If you have not written within 3 minutes, it sends one "still working on your request" message for you.\n\nThese count as replies, but they do not answer the customer. Reply yourself as soon as you can.' },
-  { click: '[data-tour="tab-ticket"]', target: '[data-tour="right-pane"]', title: 'Ticket tab', body: 'The pipeline, status, escalation fields, and the customer and agent linked to this ticket.' },
-  { click: '[data-tour="tab-products"]', target: '[data-tour="right-pane"]', title: 'Products', body: 'Every order with its plan and status. Click an order to open it in its own tab, with the installments, receipt and merchant details.' },
-  { click: '[data-tour="tab-events"]', target: '[data-tour="right-pane"]', title: 'Events', body: 'Everything that happened on the account, newest first: payments, refunds, rejections, extensions and disputes. Filter by category or date, or search, and click an event for its details. Most answers start here.' },
-  { click: '[data-tour="tab-personal"]', target: '[data-tour="right-pane"]', title: 'Personal information', body: 'Profile, ID, saved cards, wallet, and any restriction on the account, such as a block.' },
-  { click: '[data-tour="tab-ticket"]', target: '[data-tour="helper"]', title: 'Helper', body: 'Procedures live here: extensions, payment links, virtual IBAN, wallet top-up, blocking an account, fraud cases, escalations and technical issues.' },
-  { target: '[data-tour="kb-button"]', title: 'Knowledge Hub', body: 'Opens the knowledge base in a new tab. Check the article before you give a rule, fee or time frame.\n\n"Ask the Knowledge Hub" answers questions from the articles. It cannot see the customer, so you still investigate here and choose the resolution. "How to Use the CRM" sums up this tour.' },
-  { target: '[data-tour="bell"]', title: 'New messages', body: 'Shows how many tabs have unread messages. Click it to jump to the next one.' },
-  { title: 'You are ready', body: 'Your first customer will be assigned once you start. Investigate, check the Knowledge Hub, reply, then set the right status.' },
-];
-
-export const KB_TOUR = [
-  { title: 'Welcome to the Knowledge Hub', body: 'Every rule, fee and time frame you give a customer comes from here.' },
-  { target: '[data-tour="kb-search"]', title: 'Search', body: 'Type what the customer is asking about, in English or Arabic. Results show the matching part of each article.' },
-  { target: '[data-tour="kb-ask"]', title: 'Ask the Knowledge Hub', body: 'Ask a question in your own words and get a short answer from the articles, with links to them.\n\nIt cannot see the customer\'s account. When the answer depends on the customer, it tells you what to check in the CRM.' },
-  { target: '[data-tour="kb-lang"]', title: 'Language', body: 'Switch the articles between English and Arabic.' },
-  { target: '[data-tour="kb-categories"]', title: 'Browse by topic', body: 'Articles are grouped by product and process. "How to Use the CRM" under Getting Started explains the CRM.' },
-  { title: 'Inside an article', body: 'Each article starts with what customers say when it applies, then the steps to follow. Use "Search in this article" to jump to a word, and the related articles at the end for connected cases.' },
-];

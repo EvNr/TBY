@@ -82,6 +82,9 @@ export const TRAINING = {
     maxOpenTabs: 3,
     // Share of new tickets that arrive by email when the open tabs do not force a mix.
     emailShare: 0.35,
+    // Share of new tickets in English when neither the candidate's setting nor the assessment fixes
+    // the language. The rest are in Arabic.
+    englishShare: 0.7,
     maxFollowUpsPerWait: 2,
     maxAgentMessagesPerTicket: 40,
     maxNotesPerTicket: 20,
@@ -108,6 +111,25 @@ export const TRAINING = {
     afterFinishGapSec: [3, 30],
     // Optional: no new ticket while a customer has waited this many seconds for a reply. 0 is off.
     holdWhileWaitingSec: 0,
+  },
+
+  // Assessments. Admins build them on the Assessments page: a fixed list of tickets, a time limit and
+  // the tools allowed. These defaults apply to a candidate who has no assessment assigned.
+  assessment: {
+    defaults: {
+      // Minutes from "Start the assessment" until open tickets are submitted. null is no limit.
+      timeLimitMin: null,
+      // Customers a candidate handles at the same time.
+      maxAtOnce: 1,
+      // Whether "Ask the Knowledge Hub" is available. Search and the articles always are.
+      kbAssistant: false,
+      // Whether finished refund and blocked-account tickets can come back to another candidate.
+      handover: true,
+    },
+    // The customer candidates practise on before they start. It is never timed or graded.
+    practiceScenario: 'overview-first-time',
+    // Practice customers a candidate can open before starting.
+    maxPracticeTickets: 3,
   },
 
   // Messages the CRM sends on the agent's behalf in chat tickets. They count as agent messages, so
@@ -148,7 +170,7 @@ export const TRAINING = {
   },
 };
 
-// Flat list for the admin "Training values" page and the audit report.
+// Flat list for the admin "Training values" page.
 export function listTrainingValues() {
   const t = TRAINING;
   const rows = [
@@ -178,7 +200,10 @@ export function listTrainingValues() {
     ['Disputes', 'Dispute team follow-up after in-app dispute', `within ${t.disputes.followUpDays} days`],
     ['Disputes', 'Reply after agent escalation', `within ${t.disputes.escalatedReplyHours} hours`],
     ['Disputes', 'Extend for the customer if due within', `${t.disputes.closeDueDateDays} days`],
-    ['Simulator', 'Most tickets open at the same time', `${t.assignment.maxAtOnce}`],
+    ['Simulator', 'Customers at once, without an assessment', `${t.assessment.defaults.maxAtOnce}`],
+    ['Simulator', 'Tickets in English when the language is mixed', `${Math.round(t.simulator.englishShare * 100)}%`],
+    ['Simulator', 'Most customers at once in any assessment', `${t.assignment.maxAtOnce}`],
+    ['Simulator', 'Practice customers before the assessment', `${t.assessment.maxPracticeTickets}`],
     ['Simulator', 'Time between new customers', `${t.assignment.arrivalGapSec[0]}-${t.assignment.arrivalGapSec[1]} seconds`],
     ['Simulator', 'Next waiting customer after finishing a ticket', `${t.assignment.afterFinishGapSec[0]}-${t.assignment.afterFinishGapSec[1]} seconds`],
     ['Simulator', 'Handover chance (refund and blocked scenarios)', `${Math.round(t.handover.chance * 100)}%`],

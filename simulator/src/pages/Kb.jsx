@@ -23,7 +23,8 @@ import CircularProgress from '@mui/material/CircularProgress';
 import Collapse from '@mui/material/Collapse';
 import IconButton from '@mui/material/IconButton';
 import SearchOutlined from '@mui/icons-material/SearchOutlined';
-import { KB_TOUR, TourHost } from '../tour.jsx';
+import { TourHost } from '../tour.jsx';
+import { kbTour } from '../tourText.js';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import ChevronRight from '@mui/icons-material/ChevronRight';
 import LinkOutlined from '@mui/icons-material/LinkOutlined';
@@ -234,7 +235,7 @@ function KbAccordion({ b, mark, expandAll }) {
   );
 }
 
-function Header({ onSignOut, onLang }) {
+function Header({ onSignOut, onLang, assistant }) {
   const nav = useNavigate();
   const lang = useContext(LangContext);
   const t = STRINGS[lang];
@@ -306,7 +307,8 @@ function Header({ onSignOut, onLang }) {
             ))}
           </Paper>
         )}
-        <AskKb />
+        {/* Only when the candidate's assessment allows it. Search and the articles are always there. */}
+        {assistant && <AskKb />}
       </Box>
     </Box>
   );
@@ -527,7 +529,7 @@ export default function Kb({ user, onSignedOut }) {
   return (
     <LangContext.Provider value={lang}>
     <Box dir={lang === 'ar' ? 'rtl' : 'ltr'} lang={lang} sx={{ minHeight: '100vh', bgcolor: '#fff', color: '#000', '& a': { cursor: 'pointer' } }}>
-      <Header onSignOut={signOut} onLang={setLang} />
+      <Header onSignOut={signOut} onLang={setLang} assistant={Boolean(tree?.assistant)} />
       {loadError && <Alert severity="error" sx={{ m: 3 }}>{loadError}</Alert>}
       <Routes>
         <Route index element={<HomePage tree={tree} />} />
@@ -535,7 +537,7 @@ export default function Kb({ user, onSignedOut }) {
         <Route path="article/:slug" element={<ArticlePage tree={tree} />} />
         <Route path="*" element={<Navigate to="/kb" replace />} />
       </Routes>
-      <TourHost page="kb" steps={KB_TOUR} ready={Boolean(tree)} isAdmin={user?.role === 'admin'} />
+      <TourHost page="kb" steps={kbTour(lang, { assistant: Boolean(tree?.assistant) })} ready={Boolean(tree)} isAdmin={user?.role === 'admin'} lang={lang} />
 
     </Box>
     </LangContext.Provider>

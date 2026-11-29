@@ -20,7 +20,8 @@ function when(iso, now) {
 }
 const detail = (e, key) => e.details?.find(([k]) => k === key)?.[1];
 
-const INSTALLMENT = { PAID: 'paid', UPCOMING: 'not paid yet', OVERDUE: 'overdue, not paid', CANCELLED: 'cancelled' };
+const INSTALLMENT = { PAID: 'paid', UPCOMING: 'not paid yet', OVERDUE: 'overdue, not paid', CANCELLED: 'cancelled', PAUSED: 'paused while your reported issue is reviewed' };
+const REPORT = { Active: 'open, being reviewed', Declined: 'declined', Cancelled: 'closed by you' };
 const ORDER = { ACTIVE: 'active', PAID: 'fully paid', OVERDUE: 'overdue', REFUNDED: 'refunded' };
 
 // What a real customer can see: their profile, saved cards, orders and payment plans, and things
@@ -35,6 +36,7 @@ export function appView(account, now = Date.now()) {
   if (!account.purchases.length) lines.push('- Orders: none yet.');
   for (const p of account.purchases) {
     lines.push(`- Order at ${p.merchant.name}: ${sar(p.receipt.orderTotal)}, placed ${fmtDay(p.date)} (${when(p.date, now)}), shown as ${ORDER[p.status] ?? p.status.toLowerCase()}.`);
+    if (p.dispute) lines.push(`  - Reported issue on this order: ${REPORT[p.dispute.status] ?? p.dispute.status.toLowerCase()}.`);
     for (const i of p.installments) {
       const ext = i.extended ? ', due date was extended' : '';
       lines.push(`  - Payment ${i.n} of ${p.installments.length}: ${sar(i.amount)}, due ${fmtDay(i.due)} (${when(i.due, now)}), ${INSTALLMENT[i.status] ?? i.status.toLowerCase()}${ext}.`);
@@ -51,6 +53,7 @@ export function appView(account, now = Date.now()) {
     else if (e.tag === 'REPAYMENT' && e.failed && detail(e, 'Initiator') === 'Customer' && p) seen.push(`- ${fmtDay(e.ts)}: you tried to pay ${sar(e.amount)} for ${p.merchant.name} with card ${detail(e, 'Card') ?? ''} and it failed.`);
     else if (e.tag === 'EXTENSION' && p && detail(e, 'Initiator') === 'Customer') seen.push(`- ${fmtDay(e.ts)}: you extended a ${p.merchant.name} payment in the app${e.amount ? ` and paid a ${sar(e.amount)} fee` : ''}.`);
     else if (e.tag === 'REFUND' && p) seen.push(`- ${fmtDay(e.ts)}: the app shows a refund of ${sar(e.amount)} on your ${p.merchant.name} order.`);
+    else if (e.tag === 'DISPUTE' && p) seen.push(`- ${fmtDay(e.ts)}: ${e.status === 'ACTIVE' ? `you reported an issue on your ${p.merchant.name} order in the app` : e.status === 'DECLINED' ? `the app said your reported issue on the ${p.merchant.name} order was declined` : `you closed your reported issue on the ${p.merchant.name} order`}.`);
   }
   if (seen.length) lines.push('Things you saw happen, newest first:', ...seen.slice(0, 14));
   return lines.join('\n');

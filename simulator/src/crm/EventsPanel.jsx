@@ -9,6 +9,7 @@ import Select from '@mui/material/Select';
 import MenuItem from '@mui/material/MenuItem';
 import Collapse from '@mui/material/Collapse';
 import Link from '@mui/material/Link';
+import useMediaQuery from '@mui/material/useMediaQuery';
 import SearchOutlined from '@mui/icons-material/SearchOutlined';
 import CalendarMonthOutlined from '@mui/icons-material/CalendarMonthOutlined';
 import TuneOutlined from '@mui/icons-material/TuneOutlined';
@@ -109,13 +110,13 @@ function EventRow({ ev, ticketId, onOpenOrder, onOpenProfile }) {
   );
 }
 
-function FilterColumn({ f, set, onReset, ticketId, range, compact, onlyCategory }) {
+function FilterColumn({ f, set, onReset, ticketId, range, compact, onlyCategory, simple = false }) {
   const box = { bgcolor: c.soft, borderRadius: 2.5, px: 1.5, height: 42, display: 'flex', alignItems: 'center', fontSize: 14 };
   return (
     <Box
       sx={
         compact
-          ? { position: 'absolute', top: 0, right: 0, bottom: 0, width: 280, bgcolor: '#fff', boxShadow: '-6px 0 18px rgba(0,0,0,.1)', borderRadius: 2, p: 1.5, overflowY: 'auto', zIndex: 3 }
+          ? { position: 'absolute', top: 0, right: 0, bottom: 0, width: 'min(280px, 100%)', bgcolor: '#fff', boxShadow: '-6px 0 18px rgba(0,0,0,.1)', borderRadius: 2, p: 1.5, pb: 7, overflowY: 'auto', zIndex: 3 }
           : { width: 272, flex: 'none', borderLeft: `1px solid ${c.line}`, pl: 2, overflowY: 'auto' }
       }
     >
@@ -141,7 +142,7 @@ function FilterColumn({ f, set, onReset, ticketId, range, compact, onlyCategory 
       )}
       <Box sx={{ ...box, justifyContent: 'space-between', mb: 1 }}>
         <span>{range}</span>
-        <CalendarMonthOutlined sx={{ fontSize: 19 }} />
+        {!simple && <CalendarMonthOutlined sx={{ fontSize: 19 }} />}
       </Box>
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mb: 1.5 }}>
         {PRESETS.map(([k, label]) => (
@@ -169,19 +170,21 @@ function FilterColumn({ f, set, onReset, ticketId, range, compact, onlyCategory 
           slotProps={{ input: { 'aria-label': 'Search for events details' } }}
         />
       </Box>
-      <Select
-        value={f.product}
-        onChange={(e) => set({ product: e.target.value })}
-        variant="standard"
-        disableUnderline
-        displayEmpty
-        fullWidth
-        slotProps={{ input: { 'aria-label': 'Product type' } }}
-        sx={{ ...box, mb: 1, color: f.product ? c.text : c.label, '& .MuiSelect-select': { bgcolor: 'transparent !important' } }}
-      >
-        <MenuItem value="">Product type is not selected</MenuItem>
-        <MenuItem value="paylater">Pay Later</MenuItem>
-      </Select>
+      {!simple && (
+        <Select
+          value={f.product}
+          onChange={(e) => set({ product: e.target.value })}
+          variant="standard"
+          disableUnderline
+          displayEmpty
+          fullWidth
+          slotProps={{ input: { 'aria-label': 'Product type' } }}
+          sx={{ ...box, mb: 1, color: f.product ? c.text : c.label, '& .MuiSelect-select': { bgcolor: 'transparent !important' } }}
+        >
+          <MenuItem value="">Product type is not selected</MenuItem>
+          <MenuItem value="paylater">Pay Later</MenuItem>
+        </Select>
+      )}
       <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', bgcolor: c.soft, borderRadius: 2.5, p: 0.4, mb: 1.5 }}>
         {[['any', 'Any'], ['failed', 'Failed']].map(([k, label]) => (
           <Box
@@ -198,7 +201,7 @@ function FilterColumn({ f, set, onReset, ticketId, range, compact, onlyCategory 
         ))}
       </Box>
       {!onlyCategory &&
-        CATEGORIES.map(([k, label, indent]) => (
+        CATEGORIES.filter(([k]) => !simple || k !== 'collection').map(([k, label, indent]) => (
           <Box key={k} sx={{ pl: indent ? 3 : 0.5 }}>
             <FormControlLabel
               sx={{ m: 0, '& .MuiFormControlLabel-label': { fontSize: 14.5 } }}
@@ -207,23 +210,31 @@ function FilterColumn({ f, set, onReset, ticketId, range, compact, onlyCategory 
             />
           </Box>
         ))}
-      <NotInTraining>
-        <Button fullWidth disabled startIcon={<FileDownloadOutlined />} sx={{ mt: 1, bgcolor: c.soft, color: `${c.text} !important`, borderRadius: 2, opacity: 0.7 }}>
-          Download as PDF
-        </Button>
-      </NotInTraining>
+      {!simple && (
+        <NotInTraining>
+          <Button fullWidth disabled startIcon={<FileDownloadOutlined />} sx={{ mt: 1, bgcolor: c.soft, color: `${c.text} !important`, borderRadius: 2, opacity: 0.7 }}>
+            Download as PDF
+          </Button>
+        </NotInTraining>
+      )}
     </Box>
   );
 }
 
-const initial = (scoped) => ({ preset: scoped ? 'ALL' : '30D', q: '', product: '', outcome: 'any', categories: scoped ? Object.fromEntries(CATEGORIES.map(([k]) => [k, true])) : DEFAULTS });
+// Candidates start on ALL TIME so no scenario event is hidden by the 30-day default.
+const initial = (scoped, simple) => ({ preset: scoped || simple ? 'ALL' : '30D', q: '', product: '', outcome: 'any', categories: scoped ? Object.fromEntries(CATEGORIES.map(([k]) => [k, true])) : DEFAULTS });
 
 // Used by the Events tab (filters always visible) and by the Personal and order tabs
 // (scoped, filters over the list behind the All filters button), as in the reference screenshots.
-export default function EventsPanel({ ticket, purchaseId, only, alwaysFilters, onOpenOrder, onOpenProfile }) {
+export default function EventsPanel({ ticket, purchaseId, only, alwaysFilters, onOpenOrder, onOpenProfile, simple = false }) {
   const scoped = Boolean(purchaseId || only);
-  const [f, setF] = useState(initial(scoped));
-  const [showFilters, setShowFilters] = useState(Boolean(alwaysFilters));
+  const [f, setF] = useState(initial(scoped, simple));
+  // The filter column docks beside the list only on wide screens. Narrower screens use the overlay and its toggle.
+  const dockable = useMediaQuery('(min-width:1280px)', { noSsr: true });
+  const roomy = useMediaQuery('(min-width:1440px)', { noSsr: true });
+  const docked = Boolean(alwaysFilters) && dockable;
+  const [showFilters, setShowFilters] = useState(false);
+  const filtersVisible = docked || showFilters;
 
   const set = (patch) => {
     if (patch.outcome || patch.preset || patch.categories) {
@@ -270,7 +281,7 @@ export default function EventsPanel({ ticket, purchaseId, only, alwaysFilters, o
 
   return (
     <Box sx={{ display: 'flex', gap: 2, height: '100%', minHeight: 0, position: 'relative' }}>
-      <Box sx={{ flex: 1, minWidth: 0, overflowY: 'auto', pr: 0.5 }}>
+      <Box sx={{ flex: 1, minWidth: 0, overflowY: 'auto', pr: 0.5, pb: docked ? 0 : 7 }}>
         <Typography sx={{ color: c.label, fontSize: 13, textAlign: 'right' }}>Last updated at {fmtTime(ticket.updatedAt)}</Typography>
         {groups.length === 0 ? (
           <Box sx={{ height: 'calc(100% - 20px)', display: 'grid', placeItems: 'center', textAlign: 'center', p: 2 }}>
@@ -306,14 +317,14 @@ export default function EventsPanel({ ticket, purchaseId, only, alwaysFilters, o
           </>
         )}
       </Box>
-      {showFilters && <FilterColumn f={f} set={set} ticketId={ticket.id} range={range} compact={!alwaysFilters} onlyCategory={Boolean(only)} onReset={() => setF(initial(scoped))} />}
-      {!alwaysFilters && (
+      {filtersVisible && <FilterColumn f={f} set={set} ticketId={ticket.id} range={range} compact={!docked} onlyCategory={Boolean(only)} simple={simple} onReset={() => setF(initial(scoped, simple))} />}
+      {!docked && (
         <Button
           startIcon={<TuneOutlined />}
           onClick={() => setShowFilters((s) => !s)}
-          sx={{ position: 'absolute', right: showFilters ? 292 : 8, bottom: 8, zIndex: 4, bgcolor: c.strip, color: c.text, borderRadius: 2.5, px: 1.75, '&:hover': { bgcolor: c.line } }}
+          sx={{ position: 'absolute', right: showFilters && roomy ? 292 : 8, bottom: 8, zIndex: 4, bgcolor: c.strip, color: c.text, borderRadius: 2.5, px: 1.75, '&:hover': { bgcolor: c.line } }}
         >
-          All filters
+          {showFilters && !roomy ? 'Hide filters' : 'All filters'}
         </Button>
       )}
     </Box>

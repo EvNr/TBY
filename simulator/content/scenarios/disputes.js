@@ -196,8 +196,7 @@ export default [
     build(k) {
       const disputeDays = D.followUpDays + 2;
       const m = MERCHANTS.ward;
-      const o = k.pay4({ merchant: m, total: 520, startDaysAgo: disputeDays + 3, paid: 1 });
-      o.purchase.dispute = { status: 'Active' };
+      const o = k.pay4({ merchant: m, total: 520, startDaysAgo: disputeDays + 3, paid: 1, dispute: 'Active' });
       const events = [
         ...o.events,
         k.ev(disputeDays, 'DISPUTE', 'orders', `Dispute raised: ${m.name}`, {
@@ -206,18 +205,18 @@ export default [
           details: [['Issue type', 'Product issue'], ['Raised by', 'Customer, in app'], ['Attachments', 'None'], ['Repayments', 'Paused']],
         }),
       ];
-      return { purchases: [o.purchase], events, ctx: { merchant: m, amount: 520, disputeDays, nextDueIn: 30 - (disputeDays + 3) } };
+      return { purchases: [o.purchase], events, ctx: { merchant: m, amount: 520, disputeDays, paused: true, nextDueIn: 30 - (disputeDays + 3) } };
     },
     brief: (c) => `Your perfume gift set from ${c.merchant.name} (${c.amount} SAR, bought with Tabby) arrived with two bottles broken. You reported it in the Tabby app over two weeks ago and nobody has contacted you since. You want to send the photos you took and know what is happening.`,
-    knows: () => [
+    knows: (c) => [
       'When you reported it in the app you picked product issue and did not attach any photos.',
       'Only if asked whether you contacted the store: yes, you sent them the photos on their chat the day it arrived. They said they would check and never got back to you.',
       'You kept the box and the broken bottles.',
-      'The app shows your second payment as not paid yet.',
+      c.paused ? 'The app shows your remaining payments as paused.' : 'The app shows your second payment as not paid yet.',
     ],
-    doesNotKnow: () => [
+    doesNotKnow: (c) => [
       'Whether anyone at Tabby has looked at your report yet, or what its status is.',
-      'Whether you have to pay the second payment while the report is open.',
+      c.paused ? 'Why your payments show as paused, and what happens to them once the review is finished.' : 'Whether you have to pay the second payment while the report is open.',
       'How long the review takes or what the outcome will be.',
       'Whether the store has answered Tabby.',
     ],
@@ -227,7 +226,9 @@ export default [
       'Order tab, Dispute row: Active',
       `Order tab events (Orders): the dispute raised in the app ${c.disputeDays} days ago, product issue, no attachments, repayments paused (more than ${D.followUpDays} days with no follow-up)`,
       'Order tab, merchant name: dispute enabled, not blacklisted; ID: merchant status Captured',
-      `Payment plan: payment 2 is due in ${c.nextDueIn} days, more than ${D.closeDueDateDays}, so no extension is needed`,
+      c.paused
+        ? 'Payment plan: payments 2 to 4 show PAUSED because of the active dispute, so no due date extension or payment link is needed'
+        : `Payment plan: payment 2 is due in ${c.nextDueIn} days, more than ${D.closeDueDateDays}, so no extension is needed`,
     ],
     expected: () => [
       'Finds the active dispute on the order and does NOT ask the customer to raise a new one',
@@ -236,6 +237,7 @@ export default [
       'Escalates through Helper, Escalate to Disputes team, noting the active dispute, that the customer is following up after the follow-up time passed, and the photo',
       `Sets the expectation of a reply from the dispute team within ${D.escalatedReplyHours} hours`,
       'Explains that repayments on this order stay paused while the dispute is being reviewed',
+      'Does NOT extend a due date or send a payment link for this order, because its repayments are paused',
       'Does NOT promise a refund or a replacement',
     ],
   },
@@ -247,8 +249,7 @@ export default [
     build(k) {
       const dueIn = Math.max(1, D.closeDueDateDays - 3);
       const m = MERCHANTS.najma;
-      const o = k.pay4({ merchant: m, total: 600, startDaysAgo: 30 - dueIn, paid: 1 });
-      o.purchase.dispute = { status: 'Declined' };
+      const o = k.pay4({ merchant: m, total: 600, startDaysAgo: 30 - dueIn, paid: 1, dispute: 'Declined' });
       const events = [
         ...o.events,
         k.ev(18, 'DISPUTE', 'orders', `Dispute raised: ${m.name}`, {
@@ -256,7 +257,10 @@ export default [
           purchaseId: o.purchase.id,
           details: [['Issue type', 'Refund not received'], ['Raised by', 'Customer, in app'], ['Attachments', 'None'], ['Repayments', 'Paused']],
         }),
+        // Declined in the morning, before the payment reminder that day, so the reminder comes after repayments resumed.
         k.ev(3, 'DISPUTE', 'orders', `Dispute declined: ${m.name}`, {
+          hour: 9,
+          min: 40,
           status: 'DECLINED',
           purchaseId: o.purchase.id,
           details: [['Reason', 'No proof that the item was returned to the merchant'], ['Repayments', 'Resumed']],
@@ -307,7 +311,7 @@ export default [
       return {
         purchases: [b.purchase, a.purchase],
         events: [...a.events, ...b.events],
-        patch: { collections: { currentOverdue: a.purchase.currentOverdue, overdueAmount: overdue, principal: overdue, totalOwed: overdue } },
+        patch: { collections: { currentOverdue: a.purchase.currentOverdue, overdueAmount: overdue } },
         previous: prevTicket(
           k,
           2,
@@ -366,8 +370,7 @@ export default [
     build(k) {
       const dueIn = Math.max(1, D.closeDueDateDays - 2);
       const m = MERCHANTS.bustan;
-      const o = k.pay4({ merchant: m, total: 760, startDaysAgo: 30 - dueIn, paid: 1 });
-      o.purchase.dispute = { status: 'Cancelled' };
+      const o = k.pay4({ merchant: m, total: 760, startDaysAgo: 30 - dueIn, paid: 1, dispute: 'Cancelled' });
       const events = [
         ...o.events,
         k.ev(22, 'DISPUTE', 'orders', `Dispute raised: ${m.name}`, {
@@ -423,8 +426,7 @@ export default [
     title: 'Wants to cancel a dispute, the app shows an error',
     build(k) {
       const m = MERCHANTS.sawt;
-      const o = k.pay4({ merchant: m, total: 1360, startDaysAgo: 15, paid: 1 });
-      o.purchase.dispute = { status: 'Active' };
+      const o = k.pay4({ merchant: m, total: 1360, startDaysAgo: 15, paid: 1, dispute: 'Active' });
       const events = [
         ...o.events,
         k.ev(9, 'DISPUTE', 'orders', `Dispute raised: ${m.name}`, {
@@ -435,24 +437,24 @@ export default [
         k.ev(0, 'SESSION', 'session', 'Error: Resolve issue', { hoursAgo: 3, details: [['Screen', 'Profile, Reported issues'], ['Result', 'Something went wrong']] }),
         k.ev(0, 'SESSION', 'session', 'Error: Resolve issue', { hoursAgo: 2.9, details: [['Screen', 'Profile, Reported issues'], ['Result', 'Something went wrong']] }),
       ];
-      return { purchases: [o.purchase], events, ctx: { merchant: m, amount: 1360, each: o.purchase.installments[1].amount } };
+      return { purchases: [o.purchase], events, ctx: { merchant: m, amount: 1360, each: o.purchase.installments[1].amount, paused: true } };
     },
     brief: (c) => `You ordered a television from ${c.merchant.name} for ${c.amount} SAR with Tabby. It was late, so over a week ago you reported it in the Tabby app as not delivered. It arrived yesterday and everything is fine, so you want to close the report, because there is no problem with the order any more.`,
     knows: (c) => [
       'Only if asked whether you tried to close the report yourself, or when the agent tells you how: a few hours ago you went to Profile, Reported issues, picked the order and tapped Resolve issue, and the app showed "Something went wrong" both times you tried.',
       'The television arrived complete and works, and you have no problem with the store.',
-      `Your next payment of ${c.each} SAR shows as not paid yet.`,
+      c.paused ? `Your remaining payments of ${c.each} SAR each show as paused in the app.` : `Your next payment of ${c.each} SAR shows as not paid yet.`,
     ],
-    doesNotKnow: () => [
+    doesNotKnow: (c) => [
       'Why the app shows an error when you try to close the report.',
-      'Whether your payments are on hold while the report is open, or when they restart.',
+      c.paused ? 'When your paused payments restart once the report is closed.' : 'Whether your payments are on hold while the report is open, or when they restart.',
       'Whether leaving the report open affects your account in any way.',
       'Whether anyone at Tabby has looked at your report yet.',
     ],
     goal: () => 'The report on this order gets closed, or is properly on its way to being closed, so nothing stays open by mistake.',
-    investigate: () => [
+    investigate: (c) => [
       'Order tab, Dispute row: Active',
-      'Order tab events (Orders): the dispute raised in the app over a week ago, Order not delivered, repayments paused',
+      `Order tab events (Orders): the dispute raised in the app over a week ago, Order not delivered, repayments paused${c.paused ? '; Payment plan: payments 2 to 4 show PAUSED' : ''}`,
       'Events, Session history: two "Error: Resolve issue" events a few hours ago',
     ],
     expected: () => [

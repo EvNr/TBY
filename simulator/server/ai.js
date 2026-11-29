@@ -170,7 +170,7 @@ async function geminiTurn({ system, messages, purpose = 'customer' }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body,
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(purpose === 'customer' ? 10000 : 15000),
       });
     } catch (err) {
       lastStatus = err?.name ?? 'network';
@@ -205,7 +205,7 @@ async function claudeCustomerTurn({ system, messages, mockText }) {
       // Short chat replies do not need thinking. Haiku accepts disabled at this effort.
       ...(model.includes('haiku') ? { thinking: { type: 'disabled' } } : {}),
       output_config: { effort: 'low' },
-    }, { timeout: 20000, maxRetries: 1 });
+    }, { timeout: 12000, maxRetries: 1 });
     await settle(model, response.model ?? model, 'customer', estimate, response.usage);
     if (response.stop_reason === 'refusal') throw new AiError('The customer could not reply.', 'refusal');
     const text = textOf(response);

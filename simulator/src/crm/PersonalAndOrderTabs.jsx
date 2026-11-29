@@ -21,7 +21,7 @@ import AddOutlined from '@mui/icons-material/AddOutlined';
 import CreditCardOutlined from '@mui/icons-material/CreditCardOutlined';
 import CheckCircleOutline from '@mui/icons-material/CheckCircleOutlineOutlined';
 import { c } from '../theme.js';
-import { Amount, DecorIcon, GrayChip, Kv, MerchantLogo, Section, StatusChip, fmtDate, fmtNum, Riyal } from './common.jsx';
+import { Amount, DecorIcon, GrayChip, Kv, MerchantLogo, Section, StatusChip, fmtDate, fmtNum, Riyal, splitSx, splitLeftSx } from './common.jsx';
 import EventsPanel from './EventsPanel.jsx';
 import { logActivity } from '../api.js';
 
@@ -54,7 +54,7 @@ const CollectionCard = ({ label, children }) => (
 );
 const money = (v) => <><Riyal size={13} />{fmtNum(v)}</>;
 
-export function PersonalTab({ ticket, onProcedure }) {
+export function PersonalTab({ ticket, onProcedure, simple = false }) {
   const cust = ticket.account.customer;
   const col = cust.collections;
   const [menu, setMenu] = useState(null);
@@ -64,15 +64,15 @@ export function PersonalTab({ ticket, onProcedure }) {
     onProcedure(name, {});
   };
   return (
-    <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 2.5, height: '100%', minHeight: 0 }}>
-      <Box sx={{ overflowY: 'auto', pr: 1.5, borderRight: `1px solid ${c.line}` }}>
+    <Box sx={splitSx('minmax(0, 1fr) minmax(0, 1fr)', 2.5)}>
+      <Box sx={splitLeftSx}>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
           <Box>
             <Typography sx={{ fontWeight: 600, fontSize: 16 }}>{cust.name}</Typography>
             <Typography sx={{ color: c.label, fontSize: 14 }}>{cust.nationality}</Typography>
             <Restrictions list={cust.restrictions} />
           </Box>
-          <DecorIcon label="Edit" icon={<EditOutlined sx={{ fontSize: 19 }} />} />
+          {!simple && <DecorIcon label="Edit" icon={<EditOutlined sx={{ fontSize: 19 }} />} />}
         </Box>
         <Section
           title="Account details"
@@ -96,7 +96,7 @@ export function PersonalTab({ ticket, onProcedure }) {
         </Section>
         <Section
           title={<Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>National ID <VerifiedUserOutlined sx={{ fontSize: 17, color: c.green }} /></Box>}
-          right={<DecorIcon label="National ID actions" icon={<MoreHoriz />} />}
+          right={simple ? null : <DecorIcon label="National ID actions" icon={<MoreHoriz />} />}
         >
           <Kv label="ID number">{cust.nationalId.masked}</Kv>
           <Kv label="Expires">
@@ -109,15 +109,15 @@ export function PersonalTab({ ticket, onProcedure }) {
         <Section title="Onboarding data">
           <Kv label="Date of registration">{fmtDate(cust.registeredAt)}</Kv>
         </Section>
-        <Section title="Other contact information" right={<DecorIcon label="Add contact" icon={<AddOutlined sx={{ fontSize: 19 }} />} />}>{null}</Section>
+        {!simple && <Section title="Other contact information" right={<DecorIcon label="Add contact" icon={<AddOutlined sx={{ fontSize: 19 }} />} />}>{null}</Section>}
         <Section title={<Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}>Collections <StatusChip label="SUCCESS" /></Box>}>
           <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1 }}>
             <CollectionCard label="Current overdue">{col.currentOverdue} days</CollectionCard>
             <CollectionCard label="Historical overdue">{col.historicalOverdue} days</CollectionCard>
-            <CollectionCard label="Last call status">{col.lastCall}</CollectionCard>
+            {!simple && <CollectionCard label="Last call status">{col.lastCall}</CollectionCard>}
             <CollectionCard label="Overdue amount">{money(col.overdueAmount)}</CollectionCard>
-            <CollectionCard label="Collection charge">{money(col.collectionCharge)}</CollectionCard>
-            <CollectionCard label="Legal processing fee">{money(col.legalFee)}</CollectionCard>
+            {!simple && <CollectionCard label="Collection charge">{money(col.collectionCharge)}</CollectionCard>}
+            {!simple && <CollectionCard label="Legal processing fee">{money(col.legalFee)}</CollectionCard>}
             <CollectionCard label="Principal amount">{money(col.principal)}</CollectionCard>
             <CollectionCard label="Total owed">{money(col.totalOwed)}</CollectionCard>
           </Box>
@@ -138,8 +138,8 @@ export function PersonalTab({ ticket, onProcedure }) {
           </Box>
         </Section>
       </Box>
-      <Box sx={{ minHeight: 0 }}>
-        <EventsPanel ticket={ticket} only="notifications" />
+      <Box sx={{ minHeight: 0, height: { xs: 520, lg: 'auto' } }}>
+        <EventsPanel ticket={ticket} only="notifications" simple={simple} />
       </Box>
     </Box>
   );
@@ -167,13 +167,14 @@ function InstallmentRow({ i, total }) {
         <Box sx={{ pl: 3.25, pt: 0.5, fontSize: 13, color: c.label }}>
           {i.originalDue ? <div>Original due date: {fmtDate(i.originalDue)}</div> : null}
           <div>{i.extended ? 'This installment has been extended once.' : 'Not extended before.'}</div>
+          {i.status === 'PAUSED' && <div>Paused while the dispute on this order is reviewed.</div>}
         </Box>
       )}
     </Box>
   );
 }
 
-export function OrderTab({ ticket, purchase: p, onHelperForm }) {
+export function OrderTab({ ticket, purchase: p, onHelperForm, simple = false }) {
   const [merchantEl, setMerchantEl] = useState(null);
   const [dash, setDash] = useState(false);
   const [menu, setMenu] = useState(null);
@@ -186,8 +187,8 @@ export function OrderTab({ ticket, purchase: p, onHelperForm }) {
     </Box>
   );
   return (
-    <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 2.5, height: '100%', minHeight: 0 }}>
-      <Box sx={{ overflowY: 'auto', pr: 1.5, borderRight: `1px solid ${c.line}` }}>
+    <Box sx={splitSx('minmax(0, 1fr) minmax(0, 1fr)', 2.5)}>
+      <Box sx={splitLeftSx}>
         <Box sx={{ display: 'flex', gap: 1.25, alignItems: 'center', mb: 2 }}>
           <MerchantLogo merchant={p.merchant} />
           <Box sx={{ flex: 1, minWidth: 0 }}>
@@ -238,7 +239,7 @@ export function OrderTab({ ticket, purchase: p, onHelperForm }) {
           <Kv label="Amount due"><Amount value={p.amountDue} /></Kv>
           <Kv label="Current overdue days">{p.currentOverdue}</Kv>
           <Kv label="Historical overdue days">{p.historicalOverdue}</Kv>
-          <Kv label="Dispute">{p.dispute?.status ?? 'No dispute on this order'}</Kv>
+          <Kv label="Dispute">{!p.dispute ? 'No dispute on this order' : p.dispute.status === 'Active' ? 'Active, repayments paused' : p.dispute.status}</Kv>
         </Section>
         <Section title="Payment plan">
           {p.installments.map((i) => <InstallmentRow key={i.n} i={i} total={p.installments.length} />)}
@@ -255,10 +256,10 @@ export function OrderTab({ ticket, purchase: p, onHelperForm }) {
             <Box sx={{ borderTop: `1px solid ${c.line}`, mt: 1, pt: 0.5 }}>{receiptRow('Total amount', r.totalAmount, true)}</Box>
           </Box>
         </Section>
-        <Section title="Attachments" right={<DecorIcon label="Add attachment" icon={<AddOutlined sx={{ fontSize: 19 }} />} />}>{null}</Section>
+        {!simple && <Section title="Attachments" right={<DecorIcon label="Add attachment" icon={<AddOutlined sx={{ fontSize: 19 }} />} />}>{null}</Section>}
       </Box>
-      <Box sx={{ minHeight: 0 }}>
-        <EventsPanel ticket={ticket} purchaseId={p.id} />
+      <Box sx={{ minHeight: 0, height: { xs: 520, lg: 'auto' } }}>
+        <EventsPanel ticket={ticket} purchaseId={p.id} simple={simple} />
       </Box>
       <Dialog open={dash} onClose={() => setDash(false)} fullWidth maxWidth="xs">
         <DialogTitle sx={{ fontWeight: 600 }}>Merchant dashboard</DialogTitle>
