@@ -19,8 +19,9 @@ const { scoreEvaluation, buildRecord, auditEvaluation, dropUnsupported, shapePro
 const { checkDraft, numbersIn, allowedNumbers, appView, ownNames, ASKS_IDENTITY } = await import('../server/customer.js');
 const { parseJsonReply, aiSetupWarnings } = await import('../server/ai.js');
 const { aiHistory, sweepTickets, maybeHandover, handoverKind, waitingSince, ticketQuota } = await import('../server/tickets.js');
-const { SCENARIOS, createCustomer, MOODS, scenarioById, planFollowUp, planReplyDelay, typingMs } = await import('../content/scenarios.js');
-const { ARTICLES, articleToText } = await import('../content/articles.js');
+const { SCENARIOS, createCustomer, MOODS, scenarioById, scenariosFor, planFollowUp, planReplyDelay, typingMs } = await import('../content/scenarios.js');
+const { ARTICLES, articleToText, articlesFor } = await import('../content/articles.js');
+const { articlesArFor } = await import('../content/articles.ar.js');
 const { ARTICLES_AR, CATEGORIES_AR } = await import('../content/articles.ar.js');
 const { extensionFee, serviceFee, TRAINING } = await import('../content/training-config.js');
 // Most tests take tickets by hand. Automatic assignment and handovers are switched on only in their own tests.
@@ -90,6 +91,10 @@ before(async () => {
   await new Promise((resolve) => {
     server = buildApp().listen(0, '127.0.0.1', resolve);
   });
+  // Longer than any gap between requests, so a reused connection is never closed mid-request
+  // (fetch keeps connections open; the default 5 seconds can race with a slow test machine).
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
   base = `http://127.0.0.1:${server.address().port}`;
 });
 
@@ -499,7 +504,7 @@ test('score math: 25 per area, a compliance failure gives 0', () => {
 });
 
 test('every scenario builds in both languages with consistent data', () => {
-  for (const s of SCENARIOS) {
+  for (const s of scenariosFor('SA')) {
     for (const lang of ['en', 'ar']) {
       const c = createCustomer({ scenarioId: s.id, lang });
       assert.equal(c.scenario.id, s.id);
@@ -514,8 +519,8 @@ test('every scenario builds in both languages with consistent data', () => {
 
 test('scenario dates make sense: nothing paid in the future, payments come before refunds', () => {
   const now = Date.now();
-  for (const s of SCENARIOS) {
-    const { account } = createCustomer({ scenarioId: s.id, lang: 'en' });
+  for (const [region, s] of ['SA', 'GENERAL'].flatMap((r) => scenariosFor(r).map((x) => [r, x]))) {
+    const { account } = createCustomer({ scenarioId: s.id, lang: 'en', region });
     for (const e of account.events) assert.ok(Date.parse(e.ts) <= now + 1000, `${s.id}: event in the future: ${e.text}`);
     for (const p of account.purchases) {
       const refund = account.events.find((e) => e.purchaseId === p.id && e.tag === 'REFUND');
@@ -530,7 +535,7 @@ test('scenario dates make sense: nothing paid in the future, payments come befor
 test('service fee applies the cap and VAT', () => {
   assert.deepEqual(serviceFee(1200), { fee: 18, vat: 2.7, total: 20.7 });
   const capped = serviceFee(100000);
-  assert.equal(capped.fee, TRAINING.product.serviceFeeCapSar);
+  assert.equal(capped.fee, TRAINING.product.serviceFeeCap);
 });
 
 test('fee lookup follows the config table', () => {
@@ -539,15 +544,16 @@ test('fee lookup follows the config table', () => {
   assert.equal(extensionFee(1000, TRAINING.extension.periods[2]), 54);
 });
 
-// Sanitization: the training content must never mention these.
+// Sanitization: the training content must never mention these. Saudi Arabia and the UAE are the two
+// regions; tests/region.test.js checks that each region shows only its own market.
 const FORBIDDEN = [
   /split in 3/i, /pay in 3/i, /long[- ]term/i, /\bLTF\b/, /6, 8,? (or|and) 12/i, /tabby card/i, /tabby cash/i, /pay next month/i, /post-split/i, /murabaha/i,
-  /\bUAE\b/, /kuwait/i, /bahrain/i, /qatar/i, /emirates/i, /\bAED\b/, /\bKWD\b/, /dubai/i,
+  /kuwait/i, /bahrain/i, /qatar/i, /\bKWD\b/, /oman/i, /egypt/i,
   /\bjira\b/i, /datadog/i, /genesys/i, /gensys/i, /ziwo/i, /zendesk/i, /backoffice/i, /\bDCA\b/,
   /\bIBAN: ?[A-Z]{2}\d/, /saudi awwal/i, /emirates nbd/i, /SABBSARI/,
   /shein/i, /temu/i, /jarir/i, /amazon/i, /noon\.com/i, /namshi/i, /trendyol/i, /hungerstation/i, /laverne/i, /bcare/i,
   /@tabby\.(sa|ai)/i, /clause 1[0-9]/i, /internal guide/i,
-  /الإمارات/, /الكويت/, /البحرين/, /قطر/, /بطاقة تابي/, /تابي كاش/, /مرابحة/, /دليل داخلي/, /تقسيم إلى 3/, /ثلاث دفعات/,
+  /الكويت/, /البحرين/, /قطر/, /بطاقة تابي/, /تابي كاش/, /مرابحة/, /دليل داخلي/, /تقسيم إلى 3/, /ثلاث دفعات/,
 ];
 
 test('KB, scenarios and config contain no out-of-scope products, countries, internal tools or real names', async () => {
@@ -556,8 +562,12 @@ test('KB, scenarios and config contain no out-of-scope products, countries, inte
   const { readdirSync } = await import('node:fs');
   const files = ['articles.js', 'articles.ar.js', 'scenarios.js', 'kit.js', 'training-config.js', 'quality-framework.js', ...readdirSync(path.join(here, '..', 'content', 'scenarios')).map((x) => `scenarios/${x}`)];
   const sources = files.map((x) => [x, readFileSync(path.join(here, '..', 'content', x), 'utf8')]);
-  sources.push(['rendered KB', ARTICLES.map(articleToText).join('\n')]);
-  sources.push(['rendered Arabic KB', ARTICLES.map((a) => articleToText({ ...a, ...ARTICLES_AR[a.slug] })).join('\n')]);
+  for (const region of ['SA', 'GENERAL']) {
+    const { ARTICLES: arts } = articlesFor(region);
+    const { ARTICLES_AR: ar } = articlesArFor(region);
+    sources.push([`rendered KB (${region})`, arts.map(articleToText).join('\n')]);
+    sources.push([`rendered Arabic KB (${region})`, arts.map((a) => articleToText({ ...a, ...ar[a.slug] })).join('\n')]);
+  }
   for (const [name, text] of sources) {
     // The header comments may explain what was removed, so check code and strings only.
     const body = text.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
@@ -636,8 +646,8 @@ test('customer drafts with invented numbers, broken character or the wrong langu
 });
 
 test('the customer app view shows what a customer sees and nothing internal', () => {
-  for (const s of SCENARIOS) {
-    const { account } = createCustomer({ scenarioId: s.id, lang: 'en' });
+  for (const [region, s] of ['SA', 'GENERAL'].flatMap((r) => scenariosFor(r).map((x) => [r, x]))) {
+    const { account } = createCustomer({ scenarioId: s.id, lang: 'en', region });
     const v = appView(account);
     for (const p of account.purchases) assert.ok(v.includes(p.merchant.name), `${s.id}: order missing`);
     assert.ok(!/RRN|Blacklisted|merchantStatus|restriction|Captured|historical/i.test(v), `${s.id}: internal data in app view`);
@@ -646,8 +656,9 @@ test('the customer app view shows what a customer sees and nothing internal', ()
 
 test('every scenario keeps the customer grounded: unknowns listed, numbers match the account', () => {
   // Every product article has customers. Getting Started articles are about the CRM, not a customer issue.
-  for (const a of ARTICLES.filter((x) => x.category !== 'getting-started')) assert.ok(SCENARIOS.some((s) => s.kb[0] === a.slug), `no scenario for ${a.slug}`);
-  for (const s of SCENARIOS) {
+  // Both regions are checked in tests/region.test.js; this keeps the Saudi check readable on its own.
+  for (const a of ARTICLES.filter((x) => x.category !== 'getting-started')) assert.ok(scenariosFor('SA').some((s) => s.kb[0] === a.slug), `no scenario for ${a.slug}`);
+  for (const s of scenariosFor('SA')) {
     for (const lang of ['en', 'ar']) {
       const c = createCustomer({ scenarioId: s.id, lang });
       assert.ok(Array.isArray(s.doesNotKnow?.(c.ctx)) && s.doesNotKnow(c.ctx).length > 0, `${s.id}: doesNotKnow`);
@@ -1525,8 +1536,15 @@ test('candidates practise untimed first: the practice customer is never graded o
     await takeTour(t);
     assert.equal((await db.get('SELECT status FROM tickets WHERE id=?', second.id)).status, 'archived');
     assert.equal((await t.post('/api/practice')).status, 409);
-    // Practice never shows in the admin lists.
-    assert.ok(!(await a.get(`/api/admin/trainees/${id}/results`)).body.results.some((r) => r.id === second.id || r.id === p.body.ticket.id));
+    // The admin sees the candidate's practice tickets, marked as practice and never scored, but they
+    // are not part of the assessment's tickets.
+    const results = (await a.get(`/api/admin/trainees/${id}/results`)).body.results;
+    for (const pid of [second.id, p.body.ticket.id]) {
+      const row = results.find((r) => r.id === pid);
+      assert.equal(row?.practice, true);
+      assert.equal(row.score, null);
+    }
+    assert.ok(!(await a.get('/api/admin/tickets')).body.tickets.some((r) => r.id === second.id));
     await withConfig('assessment', { maxPracticeTickets: 0 }, async () => {
       const other = await newCandidate('Practice None', set.id);
       assert.equal((await other.t.post('/api/practice')).status, 429);
@@ -1693,4 +1711,130 @@ test('tickets made before this release keep texts that match their saved account
   assert.equal(ctx.paused, true);
   assert.ok(follow.investigate(ctx).join(' ').includes('PAUSED'));
   assert.ok(account.purchases[0].installments.some((i) => i.status === 'PAUSED'));
+});
+
+// ── Regions: Saudi Arabia and General (UAE) ───────────────────────────────────
+test('a General candidate gets UAE tickets, a UAE Knowledge Hub and nothing Saudi; a Saudi one stays Saudi', async () => {
+  const { FORBIDDEN_FOR_GENERAL, FORBIDDEN_FOR_SA } = await import('../content/regions.js');
+  const a = await adminClient();
+  assert.equal((await a.post('/api/admin/trainees', { names: ['Region Bad'], region: 'EG' })).status, 400);
+  const made = (await a.post('/api/admin/trainees', { names: ['Region General'], region: 'GENERAL' })).body.created[0];
+  const t = client();
+  assert.equal((await t.post('/api/auth/login', { username: made.username, secret: made.accessCode })).status, 200);
+  assert.equal((await t.get('/api/auth/me')).body.user.region, 'GENERAL');
+  const scan = (list, text, what) => { for (const re of list) assert.ok(!re.test(text), `${what} matches ${re}`); };
+
+  // The Knowledge Hub is the UAE one, in both languages, and a candidate cannot ask for another region.
+  for (const lang of ['en', 'ar']) {
+    const kb = (await t.get(`/api/kb?lang=${lang}&region=SA`)).body;
+    assert.equal(kb.region, 'GENERAL');
+    scan(FORBIDDEN_FOR_GENERAL, JSON.stringify(kb), `KB index (${lang})`);
+    for (const art of kb.articles) scan(FORBIDDEN_FOR_GENERAL, JSON.stringify((await t.get(`/api/kb/articles/${art.slug}?lang=${lang}&region=SA`)).body), `${art.slug} (${lang})`);
+  }
+  scan(FORBIDDEN_FOR_GENERAL, JSON.stringify((await t.get('/api/kb/search?q=refund&region=SA')).body), 'KB search');
+
+  // Tickets are UAE customers, and so is the tour's sample ticket.
+  for (let i = 0; i < 3; i++) {
+    const tk = (await t.post('/api/tickets')).body.ticket;
+    assert.equal(tk.region, 'GENERAL');
+    assert.equal(tk.account.market.currency, 'AED');
+    scan(FORBIDDEN_FOR_GENERAL, JSON.stringify(tk), `ticket ${i}`);
+    assert.equal(JSON.parse((await db.get('SELECT ctx_json FROM tickets WHERE id=?', tk.id)).ctx_json).region, 'GENERAL');
+    await db.run("UPDATE tickets SET status='archived' WHERE id=?", tk.id);
+  }
+  scan(FORBIDDEN_FOR_GENERAL, JSON.stringify((await t.get('/api/tour/crm/practice')).body), 'tour sample ticket');
+
+  // The admin sees the region, and the training values of each region use its own currency.
+  assert.equal((await a.get('/api/admin/trainees')).body.trainees.find((x) => x.id === made.id).region, 'GENERAL');
+  scan(FORBIDDEN_FOR_GENERAL, JSON.stringify((await a.get('/api/admin/training-values?region=GENERAL')).body), 'training values');
+  // A Saudi candidate is unchanged.
+  const sa = await newTrainee('Region Saudi');
+  assert.equal((await sa.t.get('/api/auth/me')).body.user.region, 'SA');
+  const saTicket = (await sa.t.post('/api/tickets')).body.ticket;
+  assert.equal(saTicket.account.market.currency, 'SAR');
+  scan(FORBIDDEN_FOR_SA, JSON.stringify(saTicket), 'Saudi ticket');
+  scan(FORBIDDEN_FOR_SA, JSON.stringify((await sa.t.get('/api/kb')).body), 'Saudi KB index');
+});
+
+test('assessments belong to one region, and a candidate\'s region is fixed once they start', async () => {
+  const a = await adminClient();
+  const ae = await a.post('/api/admin/assessments', {
+    name: 'UAE set', region: 'GENERAL', timeLimitMin: '', maxAtOnce: 1, kbAssistant: false, handover: false,
+    items: [{ scenarios: ['refund-late'], lang: 'en', channel: 'chat', mood: 'calm_kind' }],
+  });
+  assert.equal(ae.status, 200, JSON.stringify(ae.body));
+  assert.equal(ae.body.assessment.region, 'GENERAL');
+  // A Saudi-only scenario cannot go into a General assessment.
+  const saOnly = SCENARIOS.find((s) => s.regions && !s.regions.includes('GENERAL'));
+  assert.equal((await a.post('/api/admin/assessments', { name: 'Bad', region: 'GENERAL', items: [{ scenarios: [saOnly.id] }] })).status, 400);
+  // The catalog of each region lists only its scenarios.
+  const gen = (await a.get('/api/admin/scenarios?region=GENERAL')).body.scenarios.map((s) => s.id);
+  assert.ok(!gen.includes(saOnly.id));
+  // A Saudi candidate cannot take a General assessment.
+  const sa = await newTrainee('Region Mismatch');
+  const saId = await userIdOf(sa.cred.username);
+  assert.equal((await a.post(`/api/admin/trainees/${saId}/assessment`, { assessmentId: ae.body.assessment.id })).status, 409);
+  // Before starting, the region can change; after starting, it cannot.
+  assert.equal((await a.post(`/api/admin/trainees/${saId}/region`, { region: 'GENERAL' })).status, 200);
+  assert.equal((await a.post(`/api/admin/trainees/${saId}/assessment`, { assessmentId: ae.body.assessment.id })).status, 200);
+  await takeTour(sa.t);
+  assert.equal((await a.post(`/api/admin/trainees/${saId}/region`, { region: 'SA' })).status, 409);
+});
+
+test('a practice customer set up just as the region changes is never opened in the old region', async () => {
+  const { createTicket } = await import('../server/tickets.js');
+  const { t, cred } = await newTrainee('Region Race');
+  const id = await userIdOf(cred.username);
+  const stale = { ...(await db.get('SELECT * FROM users WHERE id=?', id)) };
+  // The admin moves the candidate to General after their request read the old region.
+  await db.run("UPDATE users SET region='GENERAL' WHERE id=?", id);
+  const r = await createTicket(stale, { practice: true, scenarioId: TRAINING.assessment.practiceScenario, lang: 'en', channel: 'chat' });
+  assert.equal(r.status, 409);
+  assert.match(r.error, /region was changed/);
+  assert.equal(Number((await db.get('SELECT COUNT(*) AS n FROM tickets WHERE user_id=?', id)).n), 0);
+  assert.equal((await t.get('/api/auth/me')).body.user.region, 'GENERAL');
+});
+
+test('an assessment cannot move to another region while candidates of its region hold it', async () => {
+  const a = await adminClient();
+  const item = { scenarios: ['refund-late'], lang: 'en', channel: 'chat', mood: 'calm_kind' };
+  const set = (await a.post('/api/admin/assessments', { name: 'Move test', region: 'SA', items: [item] })).body.assessment;
+  const { cred } = await newTrainee('Region Holder');
+  const id = await userIdOf(cred.username);
+  assert.equal((await a.post(`/api/admin/trainees/${id}/assessment`, { assessmentId: set.id })).status, 200);
+  const moved = await a.post(`/api/admin/assessments/${set.id}`, { ...set, region: 'GENERAL' });
+  assert.equal(moved.status, 409);
+  assert.match(moved.body.error, /another region/);
+  assert.equal((await a.get('/api/admin/assessments')).body.assessments.find((x) => x.id === set.id).region, 'SA');
+});
+
+test('a candidate who only practised shows as "Practice only" with their practice tickets, not as not started', async () => {
+  await withConfig('assignment', { enabled: true }, async () => {
+    const a = await adminClient();
+    const { t, cred } = await newTrainee('Practice Only');
+    const id = await userIdOf(cred.username);
+    await t.post('/api/tour/crm/seen');
+    await t.post('/api/tour/crm/done');
+    const p = (await t.post('/api/practice', { lang: 'en' })).body.ticket;
+    await t.post(`/api/tickets/${p.id}/messages`, { text: 'Hello, Pay in 4 splits the price into 4 equal payments.' });
+    await t.post(`/api/tickets/${p.id}/finish`, { stage: 'RE' });
+    const row = (await a.get('/api/admin/trainees')).body.trainees.find((x) => x.id === id);
+    assert.equal(row.progress, 'practice_only');
+    assert.equal(row.practiceTickets, 1);
+    assert.equal(row.tickets, 0);
+  });
+});
+
+test('a customer may do simple sums with the amounts they know, but never invent amounts', () => {
+  const facts = ['You want to buy a treadmill for 1200 SAR.', 'agent: Pay in 4 splits it into 4 equal payments. The fee is 1.5% of the order, capped at 40 SAR, plus 15% VAT on the fee.'];
+  const chat = { lang: 'en', channel: 'chat', allowed: allowedNumbers(facts) };
+  for (const ok of ['So 4 payments of 300 SAR each?', 'So the fee is 18 SAR plus 2.70 VAT, 20.70 in total?', 'ok, and 900 SAR is left after the first payment?']) {
+    assert.deepEqual(checkDraft(ok, chat), [], ok);
+  }
+  for (const bad of ['I already paid 650 SAR for it', 'my order was 999 SAR', 'the order number is 4471']) {
+    assert.ok(checkDraft(bad, chat).some((x) => x.code === 'invented_number'), bad);
+  }
+  // Arabic digits and the Arabic currency word count the same.
+  const ar = { lang: 'ar', channel: 'chat', allowed: allowedNumbers(['تبي تشتري بـ ١٢٠٠ ريال', 'agent: 4 دفعات متساوية']) };
+  assert.deepEqual(checkDraft('يعني كل دفعة ٣٠٠ ريال؟', ar), []);
 });

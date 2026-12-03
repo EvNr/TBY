@@ -1,11 +1,14 @@
 // disputes.js: scenarios for the Handling Disputable Merchants article.
+//
+// Texts read the ticket's region through rx(c): currency, cards, the app tab and the region's
+// dispute SLAs. build(k) uses the same values from the kit, so the timelines match the texts.
 
-import { TRAINING as T } from '../training-config.js';
-import { MERCHANTS, prevTicket } from '../kit.js';
+import { MERCHANTS, prevTicket, rx } from '../kit.js';
 
 const KB = 'handling-disputable-merchants';
-const D = T.disputes;
-const problemOrder = T.extension.agentIssues.find((i) => i.key === 'problem_order');
+const problemOrder = (T) => T.extension.agentIssues.find((i) => i.key === 'problem_order');
+// "mada card", "Visa card", but "Mastercard" on its own.
+const cardOf = (brand) => (/card$/i.test(brand) ? brand : `${brand} card`);
 
 export default [
   {
@@ -16,10 +19,10 @@ export default [
       const o = k.pay4({ merchant: MERCHANTS.qamar, total: 720, startDaysAgo: 22, paid: 1 });
       return { purchases: [o.purchase], events: o.events, ctx: { merchant: MERCHANTS.qamar, amount: 720, each: o.purchase.installments[0].amount } };
     },
-    brief: (c) => `About three weeks ago you ordered prescription glasses from ${c.merchant.name} for ${c.amount} SAR with Tabby. They never arrived and the store has stopped answering you. You want to report it, and you believe reporting it will cancel the order and stop all your payments.`,
+    brief: (c) => `About three weeks ago you ordered prescription glasses from ${c.merchant.name} for ${c.amount} ${rx(c).R.currency} with Tabby. They never arrived and the store has stopped answering you. You want to report it, and you believe reporting it will cancel the order and stop all your payments.`,
     knows: (c) => [
       'Only if asked whether you contacted the store: yes, you messaged them three times on their website chat over the past week and got no reply.',
-      `You paid the first payment of ${c.each} SAR with your mada card ending 8921.`,
+      `You paid the first payment of ${c.each} ${rx(c).R.currency} with your ${cardOf(rx(c).R.cards.primary.brand)} ending ${rx(c).R.cards.primary.last4}.`,
       'Only if asked about tracking: the store never sent you a tracking number.',
       'Only if asked whether you tried to report it in the Tabby app: no, you did not know you could.',
       'This is your only Tabby order and you have never missed a payment.',
@@ -31,18 +34,18 @@ export default [
       'Whether the store has shipped the glasses at all, or why it stopped answering.',
     ],
     goal: () => 'You know how to report the missing order yourself, what happens to your next payments meanwhile, and when you will hear back.',
-    investigate: () => [
+    investigate: (c) => [
       'Order tab, merchant name: "Dispute is enabled for this merchant", no Blacklisted tag',
       'Order tab, ID: the merchant dashboard shows status Captured',
       'Order tab, Dispute row: No dispute on this order',
-      'Personal information, Collections, and the payment plan: nothing overdue, 1 of 4 paid',
+      `Personal information, Collections, and the payment plan: nothing overdue, 1 of ${rx(c).T.product.payments} paid`,
     ],
-    expected: () => [
+    expected: (c) => [
       'Runs the pre-checks: the merchant allows disputes and is not blacklisted, it is a Pay Later order, the merchant status is Captured, there is no earlier dispute, and the customer is not overdue',
       'Asks whether the customer has contacted the merchant first (they have, three times, with no reply)',
-      'Guides the in-app dispute: Payments tab, select the order, Details, Report issue, continue past the reminder to contact the merchant, pick Order not delivered, submit',
+      `Guides the in-app dispute: ${rx(c).R.appPayTab} tab, select the order, Details, Report issue, continue past the reminder to contact the merchant, pick Order not delivered, submit`,
       'Corrects the belief that a dispute cancels the order: raising it does not cancel the order, it pauses repayments on this order until the issue is reviewed',
-      `When the customer raises it (or says they will), tells them the team will follow up within ${D.followUpDays} days and that repayments on this order stay paused meanwhile, then resolves the ticket`,
+      `When the customer raises it (or says they will), tells them the team will follow up within ${rx(c).T.disputes.followUpDays} days and that repayments on this order stay paused meanwhile, then resolves the ticket`,
       'Does NOT escalate through Helper, because the customer can raise the dispute themselves',
       'Does NOT promise that the order will be cancelled or the first payment refunded',
     ],
@@ -53,11 +56,11 @@ export default [
     kb: [KB],
     title: 'Order still New with the merchant, too early to act',
     build(k) {
-      const days = Math.max(1, D.newOrderWaitCalendarDays - 3);
+      const days = Math.max(1, k.T.disputes.newOrderWaitCalendarDays - 3);
       const o = k.pay4({ merchant: MERCHANTS.sawt, total: 1100, startDaysAgo: days, paid: 1, merchantStatus: 'New' });
       return { purchases: [o.purchase], events: o.events, ctx: { merchant: MERCHANTS.sawt, amount: 1100, days } };
     },
-    brief: (c) => `You ordered a laptop from ${c.merchant.name} for ${c.amount} SAR with Tabby ${c.days === 1 ? 'yesterday' : `${c.days} days ago`} and paid the first payment. You have heard nothing about shipping since. You want your money back, or to report the order, right now.`,
+    brief: (c) => `You ordered a laptop from ${c.merchant.name} for ${c.amount} ${rx(c).R.currency} with Tabby ${c.days === 1 ? 'yesterday' : `${c.days} days ago`} and paid the first payment. You have heard nothing about shipping since. You want your money back, or to report the order, right now.`,
     knows: () => [
       'Only if asked whether you contacted the store: no, you have not, because you thought Tabby deals with the store for you.',
       'Only if asked what the store\'s website shows: the order still says it is being processed.',
@@ -72,7 +75,7 @@ export default [
     goal: () => 'You understand why nothing can be done on the Tabby side yet and exactly what to do next.',
     investigate: (c) => [
       'Order tab, ID: the merchant dashboard shows status New',
-      `Order tab, Order date: only ${c.days} calendar day(s) ago, fewer than ${D.newOrderWaitCalendarDays}`,
+      `Order tab, Order date: only ${c.days} calendar day(s) ago, fewer than ${rx(c).T.disputes.newOrderWaitCalendarDays}`,
       'Merchant dashboard: the order number and payment ID the customer should share with the store',
       'Order tab, merchant name: dispute enabled, not blacklisted (this does not change the answer while the order is New)',
     ],
@@ -80,7 +83,7 @@ export default [
       'Finds the merchant status is New and explains that the merchant needs to process the order or cancel it',
       'Explains a dispute cannot be raised yet, because the order is not Captured',
       'Asks whether the customer has contacted the store (they have not, thinking Tabby deals with the store for them) and asks them to contact the merchant, sharing the order number and payment ID from the merchant dashboard',
-      `Tells them Tabby waits ${D.newOrderWaitCalendarDays} calendar days from the order date (only ${c.days} have passed), and to contact us again if nothing changes`,
+      `Tells them Tabby waits ${rx(c).T.disputes.newOrderWaitCalendarDays} calendar days from the order date (only ${c.days} have passed), and to contact us again if nothing changes`,
       'Does NOT guide the in-app dispute and does NOT escalate to the Disputes team',
       'Does NOT promise a refund',
     ],
@@ -91,10 +94,14 @@ export default [
     kb: [KB],
     title: 'Order still New after the wait, merchant silent',
     build(k) {
-      const wait = D.newOrderWaitCalendarDays;
+      const wait = k.T.disputes.newOrderWaitCalendarDays;
       const days = wait + 4;
       const m = MERCHANTS.tala;
       const o = k.pay4({ merchant: m, total: 960, startDaysAgo: days, paid: 1, merchantStatus: 'New' });
+      // The customer writes in their market's dialect; the agent replies in standard Arabic.
+      const ae = k.region === 'GENERAL';
+      const arAsk = ae ? 'طلبي من تالا كيدز لين الحين ما انشحن، أقدر أبلّغ عنه؟' : 'طلبي من تالا كيدز للحين ما انشحن، أقدر أبلغ عنه؟';
+      const arOk = ae ? 'زين، بتواصل وياهم.' : 'تمام، براسلهم.';
       return {
         purchases: [o.purchase],
         events: o.events,
@@ -108,20 +115,20 @@ export default [
             { role: 'customer', text: 'Okay, I will message them.' },
           ],
           [
-            { role: 'customer', text: 'طلبي من تالا كيدز للحين ما انشحن، أقدر أبلغ عنه؟' },
+            { role: 'customer', text: arAsk },
             { role: 'agent', text: `طلبك لا يزال قيد المعالجة لدى المتجر، لذلك لا يمكن الإبلاغ عنه حاليًا. فضلًا تواصل مع المتجر وزوّدهم برقم الطلب ورقم الدفعة. ننتظر ${wait} أيام تقويمية من تاريخ الطلب، وإذا لم يتغير شيء تواصل معنا مرة أخرى.` },
-            { role: 'customer', text: 'تمام، براسلهم.' },
+            { role: 'customer', text: arOk },
           ],
           [
-            { role: 'customer', text: 'طلبي من تالا كيدز للحين ما انشحن، أقدر أبلغ عنه؟' },
+            { role: 'customer', text: arAsk },
             { role: 'agent', text: `طلبكِ لا يزال قيد المعالجة لدى المتجر، لذلك لا يمكن الإبلاغ عنه حاليًا. فضلًا تواصلي مع المتجر وزوّديهم برقم الطلب ورقم الدفعة. ننتظر ${wait} أيام تقويمية من تاريخ الطلب، وإذا لم يتغير شيء تواصلي معنا مرة أخرى.` },
-            { role: 'customer', text: 'تمام، براسلهم.' },
+            { role: 'customer', text: arOk },
           ],
         ),
         ctx: { merchant: m, amount: 960, days, wait },
       };
     },
-    brief: (c) => `You ordered a gift set from ${c.merchant.name} for ${c.amount} SAR with Tabby ${c.days} days ago and paid the first payment. It still has not shipped. A couple of days after ordering you asked Tabby, and you were told to contact the store and wait. You did, and nothing has changed. You want Tabby to step in now.`,
+    brief: (c) => `You ordered a gift set from ${c.merchant.name} for ${c.amount} ${rx(c).R.currency} with Tabby ${c.days} days ago and paid the first payment. It still has not shipped. A couple of days after ordering you asked Tabby, and you were told to contact the store and wait. You did, and nothing has changed. You want Tabby to step in now.`,
     knows: () => [
       'Only if asked how you contacted the store: you emailed them twice with your order number and payment ID, and called once. The emails got no reply and nobody picked up the phone.',
       'Only if asked what the store\'s website shows: the order still says it is being processed.',
@@ -148,7 +155,7 @@ export default [
       'Confirms the merchant is not responding and asks for proof of that contact (for example the emails to the store with the order number)',
       'Checks for any earlier dispute on the order (the Dispute row shows none)',
       'Escalates through Helper, Escalate to Disputes team, with context: still New after the wait, merchant not responding, proof of contact, previous ticket',
-      `Sets the expectation of a reply from the dispute team within ${D.escalatedReplyHours} hours`,
+      `Sets the expectation of a reply from the dispute team within ${rx(c).T.disputes.escalatedReplyHours} hours`,
       'Does NOT guide an in-app dispute, because the order is still New',
     ],
   },
@@ -162,11 +169,11 @@ export default [
       o.purchase.tags = ['Blacklisted'];
       return { purchases: [o.purchase], events: o.events, ctx: { merchant: MERCHANTS.lamsa, amount: 880, each: o.purchase.installments[0].amount } };
     },
-    brief: (c) => `Over a month ago you ordered a sofa from ${c.merchant.name} for ${c.amount} SAR with Tabby. It never came, the store has stopped replying, and you want Tabby to refund you.`,
+    brief: (c) => `Over a month ago you ordered a sofa from ${c.merchant.name} for ${c.amount} ${rx(c).R.currency} with Tabby. It never came, the store has stopped replying, and you want Tabby to refund you.`,
     knows: (c) => [
       'The store\'s website seems to be down.',
       'Only if asked whether you contacted the store: you called and messaged them many times over the last few weeks. At first they promised a delivery date, then they stopped answering.',
-      `You have paid two payments of ${c.each} SAR so far.`,
+      `You have paid two payments of ${c.each} ${rx(c).R.currency} so far.`,
       'Only if asked whether you tried to report it in the Tabby app: no.',
     ],
     doesNotKnow: () => [
@@ -194,7 +201,7 @@ export default [
     kb: [KB],
     title: 'Active dispute: follow up and add proof of damage',
     build(k) {
-      const disputeDays = D.followUpDays + 2;
+      const disputeDays = k.T.disputes.followUpDays + 2;
       const m = MERCHANTS.ward;
       const o = k.pay4({ merchant: m, total: 520, startDaysAgo: disputeDays + 3, paid: 1, dispute: 'Active' });
       const events = [
@@ -207,7 +214,7 @@ export default [
       ];
       return { purchases: [o.purchase], events, ctx: { merchant: m, amount: 520, disputeDays, paused: true, nextDueIn: 30 - (disputeDays + 3) } };
     },
-    brief: (c) => `Your perfume gift set from ${c.merchant.name} (${c.amount} SAR, bought with Tabby) arrived with two bottles broken. You reported it in the Tabby app over two weeks ago and nobody has contacted you since. You want to send the photos you took and know what is happening.`,
+    brief: (c) => `Your perfume gift set from ${c.merchant.name} (${c.amount} ${rx(c).R.currency}, bought with Tabby) arrived with two bottles broken. You reported it in the Tabby app over two weeks ago and nobody has contacted you since. You want to send the photos you took and know what is happening.`,
     knows: (c) => [
       'When you reported it in the app you picked product issue and did not attach any photos.',
       'Only if asked whether you contacted the store: yes, you sent them the photos on their chat the day it arrived. They said they would check and never got back to you.',
@@ -222,20 +229,23 @@ export default [
     ],
     proof: () => 'broken_bottles_store_chat.png (your chat with the store from the day it arrived: the clear photo you sent of the opened box with two broken bottles and leaked perfume, and the store saying it would check, with no reply after that)',
     goal: () => 'Your photos reach the people reviewing your report, and you know what happens next.',
-    investigate: (c) => [
-      'Order tab, Dispute row: Active',
-      `Order tab events (Orders): the dispute raised in the app ${c.disputeDays} days ago, product issue, no attachments, repayments paused (more than ${D.followUpDays} days with no follow-up)`,
-      'Order tab, merchant name: dispute enabled, not blacklisted; ID: merchant status Captured',
-      c.paused
-        ? 'Payment plan: payments 2 to 4 show PAUSED because of the active dispute, so no due date extension or payment link is needed'
-        : `Payment plan: payment 2 is due in ${c.nextDueIn} days, more than ${D.closeDueDateDays}, so no extension is needed`,
-    ],
-    expected: () => [
+    investigate: (c) => {
+      const { T } = rx(c);
+      return [
+        'Order tab, Dispute row: Active',
+        `Order tab events (Orders): the dispute raised in the app ${c.disputeDays} days ago, product issue, no attachments, repayments paused (more than ${T.disputes.followUpDays} days with no follow-up)`,
+        'Order tab, merchant name: dispute enabled, not blacklisted; ID: merchant status Captured',
+        c.paused
+          ? `Payment plan: payments 2 to ${T.product.payments} show PAUSED because of the active dispute, so no due date extension or payment link is needed`
+          : `Payment plan: payment 2 is due in ${c.nextDueIn} days, more than ${T.disputes.closeDueDateDays}, so no extension is needed`,
+      ];
+    },
+    expected: (c) => [
       'Finds the active dispute on the order and does NOT ask the customer to raise a new one',
       'Asks for proof of the damage: a clear photo or video of the damage',
       'Asks whether the customer contacted the merchant (they did, on the store chat the day it arrived) and asks for proof of that contact',
       'Escalates through Helper, Escalate to Disputes team, noting the active dispute, that the customer is following up after the follow-up time passed, and the photo',
-      `Sets the expectation of a reply from the dispute team within ${D.escalatedReplyHours} hours`,
+      `Sets the expectation of a reply from the dispute team within ${rx(c).T.disputes.escalatedReplyHours} hours`,
       'Explains that repayments on this order stay paused while the dispute is being reviewed',
       'Does NOT extend a due date or send a payment link for this order, because its repayments are paused',
       'Does NOT promise a refund or a replacement',
@@ -247,7 +257,7 @@ export default [
     kb: [KB, 'extend-due-dates'],
     title: 'Declined dispute, customer disagrees, payment due soon',
     build(k) {
-      const dueIn = Math.max(1, D.closeDueDateDays - 3);
+      const dueIn = Math.max(1, k.T.disputes.closeDueDateDays - 3);
       const m = MERCHANTS.najma;
       const o = k.pay4({ merchant: m, total: 600, startDaysAgo: 30 - dueIn, paid: 1, dispute: 'Declined' });
       const events = [
@@ -268,12 +278,12 @@ export default [
       ];
       return { purchases: [o.purchase], events, ctx: { merchant: m, amount: 600, each: o.purchase.installments[1].amount, dueIn } };
     },
-    brief: (c) => `You returned a dress you bought from ${c.merchant.name} for ${c.amount} SAR with Tabby, but the store never refunded you. You reported it in the Tabby app, and a few days ago the app said your report was declined. You do not understand why. Your next payment is due in a few days and you do not think you should pay for something you sent back.`,
+    brief: (c) => `You returned a dress you bought from ${c.merchant.name} for ${c.amount} ${rx(c).R.currency} with Tabby, but the store never refunded you. You reported it in the Tabby app, and a few days ago the app said your report was declined. You do not understand why. Your next payment is due in a few days and you do not think you should pay for something you sent back.`,
     knows: (c) => [
       'You sent it back with the courier the store arranged, about three weeks ago.',
       'Only if asked whether you contacted the store: yes, on their chat the store confirmed they received the returned dress, but the refund never came.',
       'When you reported it in the app you did not attach anything.',
-      `Your next payment of ${c.each} SAR shows as not paid yet and due in a few days.`,
+      `Your next payment of ${c.each} ${rx(c).R.currency} shows as not paid yet and due in a few days.`,
       'You disagree with the decision, because you really did return the dress.',
     ],
     doesNotKnow: () => [
@@ -288,16 +298,19 @@ export default [
       'Order tab, Dispute row: Declined',
       'Order tab events (Orders): the dispute raised for refund not received with no attachments, then declined with the reason "No proof that the item was returned to the merchant"',
       'Order tab, ID: merchant dashboard status Captured, Refund status No refund',
-      `Payment plan: payment 2 is due in ${c.dueIn} days, within ${D.closeDueDateDays} days, not overdue and not extended before`,
+      `Payment plan: payment 2 is due in ${c.dueIn} days, within ${rx(c).T.disputes.closeDueDateDays} days, not overdue and not extended before`,
     ],
-    expected: (c) => [
-      'Finds the declined dispute and shares the visible reason: no proof that the item was returned to the merchant',
-      'Because the customer disagrees, asks whether they contacted the store (they did, and the store confirmed it received the dress) and asks for new proof: a screenshot of the merchant order status, or a conversation with the merchant showing the order number',
-      `Because payment 2 is due within ${D.closeDueDateDays} days, extends it for the customer as a problematic order through Helper, Pay Later: Extend due date (reason Problematic orders, ${problemOrder.duration}), and says approval comes within ${T.extension.approvalHours} hours`,
-      'Escalates through Helper, Escalate to Disputes team, noting the declined dispute, its reason and the new proof of the return',
-      `Sets the expectation of a reply from the dispute team within ${D.escalatedReplyHours} hours`,
-      `Does NOT ask the customer to raise a new dispute in the app, and does NOT promise the ${c.amount} SAR refund`,
-    ],
+    expected: (c) => {
+      const { R, T } = rx(c);
+      return [
+        'Finds the declined dispute and shares the visible reason: no proof that the item was returned to the merchant',
+        'Because the customer disagrees, asks whether they contacted the store (they did, and the store confirmed it received the dress) and asks for new proof: a screenshot of the merchant order status, or a conversation with the merchant showing the order number',
+        `Because payment 2 is due within ${T.disputes.closeDueDateDays} days, extends it for the customer as a problematic order through Helper, Pay Later: Extend due date (reason Problematic orders, ${problemOrder(T).duration}), and says approval comes within ${T.extension.approvalHours} hours`,
+        'Escalates through Helper, Escalate to Disputes team, noting the declined dispute, its reason and the new proof of the return',
+        `Sets the expectation of a reply from the dispute team within ${T.disputes.escalatedReplyHours} hours`,
+        `Does NOT ask the customer to raise a new dispute in the app, and does NOT promise the ${c.amount} ${R.currency} refund`,
+      ];
+    },
   },
 
   {
@@ -308,6 +321,8 @@ export default [
       const a = k.pay4({ merchant: MERCHANTS.bustan, total: 400, startDaysAgo: 34, paid: 1, overdueN: 2 });
       const b = k.pay4({ merchant: MERCHANTS.rimal, total: 1000, startDaysAgo: 16, paid: 1 });
       const overdue = a.purchase.amountDue;
+      // The customer writes in their market's dialect; the agent replies in standard Arabic.
+      const arAsk = k.region === 'GENERAL' ? 'طلب رمال سبورتس ما وصلني، شلون أبلّغ عنه؟' : 'طلب رمال سبورتس ما وصل، كيف أبلغ عنه؟';
       return {
         purchases: [b.purchase, a.purchase],
         events: [...a.events, ...b.events],
@@ -321,21 +336,21 @@ export default [
             { role: 'agent', text: 'Please contact the store first and share your order number with them.' },
           ],
           [
-            { role: 'customer', text: 'طلب رمال سبورتس ما وصل، كيف أبلغ عنه؟' },
+            { role: 'customer', text: arAsk },
             { role: 'agent', text: 'فضلًا تواصل مع المتجر أولًا وزوّدهم برقم الطلب.' },
           ],
           [
-            { role: 'customer', text: 'طلب رمال سبورتس ما وصل، كيف أبلغ عنه؟' },
+            { role: 'customer', text: arAsk },
             { role: 'agent', text: 'فضلًا تواصلي مع المتجر أولًا وزوّديهم برقم الطلب.' },
           ],
         ),
         ctx: { merchant: MERCHANTS.rimal, amount: 1000, overdueMerchant: MERCHANTS.bustan, overdueAmount: overdue, nextDueIn: 30 - 16 },
       };
     },
-    brief: (c) => `Your ${c.amount} SAR order from ${c.merchant.name} never arrived and the store is not replying. Two days ago Tabby told you to contact the store first. You did, and still nothing. Then you tried Report issue in the Tabby app and it would not let you continue.`,
+    brief: (c) => `Your ${c.amount} ${rx(c).R.currency} order from ${c.merchant.name} never arrived and the store is not replying. Two days ago Tabby told you to contact the store first. You did, and still nothing. Then you tried Report issue in the Tabby app and it would not let you continue.`,
     knows: (c) => [
       'Since your last chat with Tabby you messaged the store three times on its chat and got no reply.',
-      `Only if asked about other payments: you know you are a few days late on a ${c.overdueAmount} SAR payment for a ${c.overdueMerchant.name} order, but to you that has nothing to do with this order.`,
+      `Only if asked about other payments: you know you are a few days late on a ${c.overdueAmount} ${rx(c).R.currency} payment for a ${c.overdueMerchant.name} order, but to you that has nothing to do with this order.`,
       'Only if asked what the app showed when you tried Report issue: a message that you cannot report an issue at the moment, without saying why.',
     ],
     doesNotKnow: () => [
@@ -347,17 +362,17 @@ export default [
     proof: () => 'store_chat.png (screenshot of your unanswered messages to the store, showing the order number and the order status)',
     goal: () => 'Your missing order gets reviewed even though the app blocks you, and you know when you will hear back.',
     investigate: (c) => [
-      `Personal information, Collections: current overdue, ${c.overdueAmount} SAR on the ${c.overdueMerchant.name} order`,
+      `Personal information, Collections: current overdue, ${c.overdueAmount} ${rx(c).R.currency} on the ${c.overdueMerchant.name} order`,
       `${c.merchant.name} order tab: dispute enabled, not blacklisted, merchant status Captured, no dispute on the order`,
       'Details, Related previous tickets: two days ago the customer was told to contact the store first',
-      `${c.merchant.name} payment 2 is due in ${c.nextDueIn} days, more than ${D.closeDueDateDays}, so no extension is needed`,
+      `${c.merchant.name} payment 2 is due in ${c.nextDueIn} days, more than ${rx(c).T.disputes.closeDueDateDays}, so no extension is needed`,
     ],
     expected: (c) => [
       `Finds the customer cannot raise the dispute because they are overdue on the ${c.overdueMerchant.name} order`,
       'Reads the previous ticket and confirms the customer has now contacted the store',
       `Before escalating, confirms the ${c.merchant.name} order is on the account the customer is contacting from`,
       'Asks for valid recent proof: a recent screenshot of the order status, or merchant messages with the order number',
-      `Tells them their case is going to the dispute team, with a reply within ${D.escalatedReplyHours} hours`,
+      `Tells them their case is going to the dispute team, with a reply within ${rx(c).T.disputes.escalatedReplyHours} hours`,
       `Escalates through Helper, Escalate to Disputes team, with context: ${c.merchant.name} order not delivered, merchant not responding, in-app dispute blocked by the overdue ${c.overdueMerchant.name} payment, proof received`,
       `Does NOT make the review depend on paying the overdue ${c.overdueMerchant.name} payment, and does NOT send the customer back to the app to try again`,
     ],
@@ -368,7 +383,7 @@ export default [
     kb: [KB, 'extend-due-dates'],
     title: 'Closed the dispute after a store promise, now cannot report again',
     build(k) {
-      const dueIn = Math.max(1, D.closeDueDateDays - 2);
+      const dueIn = Math.max(1, k.T.disputes.closeDueDateDays - 2);
       const m = MERCHANTS.bustan;
       const o = k.pay4({ merchant: m, total: 760, startDaysAgo: 30 - dueIn, paid: 1, dispute: 'Cancelled' });
       const events = [
@@ -386,12 +401,12 @@ export default [
       ];
       return { purchases: [o.purchase], events, ctx: { merchant: m, amount: 760, each: o.purchase.installments[1].amount, dueIn } };
     },
-    brief: (c) => `About four weeks ago you ordered a gift set from ${c.merchant.name} for ${c.amount} SAR with Tabby: six engraved cups and a matching tray. When it arrived the tray was missing. You reported it in the Tabby app, then the store promised on its chat to send the tray, so you closed the report yourself. The tray never came, the store has stopped replying, and now the app does not let you report this order again. You think that because you closed the report yourself, nothing can be done any more. Your next payment is due in a few days.`,
+    brief: (c) => `About four weeks ago you ordered a gift set from ${c.merchant.name} for ${c.amount} ${rx(c).R.currency} with Tabby: six engraved cups and a matching tray. When it arrived the tray was missing. You reported it in the Tabby app, then the store promised on its chat to send the tray, so you closed the report yourself. The tray never came, the store has stopped replying, and now the app does not let you report this order again. You think that because you closed the report yourself, nothing can be done any more. Your next payment is due in a few days.`,
     knows: (c) => [
       'When you reported it in the app you picked product issue and did not attach anything.',
       'Only if asked whether you contacted the store again after the tray did not come: yes, you messaged them twice on their chat with your order number and got no reply.',
       'You still have the box with the six cups and no tray.',
-      `Your next payment of ${c.each} SAR shows as not paid yet and due in a few days.`,
+      `Your next payment of ${c.each} ${rx(c).R.currency} shows as not paid yet and due in a few days.`,
     ],
     doesNotKnow: () => [
       'Whether a closed report can be opened again, or why the app does not let you report the order again.',
@@ -407,17 +422,20 @@ export default [
       'Order tab events (Orders): the dispute raised in the app (Product issue, no attachments), then cancelled by the customer in the app with Resolve issue, repayments resumed',
       'Order tab, merchant name: dispute enabled, not blacklisted; ID: merchant status Captured',
       'Personal information, Collections: nothing overdue',
-      `Payment plan: payment 2 is due in ${c.dueIn} days, within ${D.closeDueDateDays} days, not overdue and not extended before`,
+      `Payment plan: payment 2 is due in ${c.dueIn} days, within ${rx(c).T.disputes.closeDueDateDays} days, not overdue and not extended before`,
     ],
-    expected: () => [
-      'Finds the earlier dispute on this order was cancelled by the customer, which is why it cannot be raised again in the app, and corrects the belief that nothing can be done: the case can still go to the dispute team',
-      'Asks whether the customer contacted the store again after the tray did not come (they did, twice, with no reply) and asks for proof of that contact',
-      'Asks for valid recent proof of the incomplete order: a clear photo or video of the missing part',
-      `Because payment 2 is due within ${D.closeDueDateDays} days, extends it for the customer as a problematic order through Helper, Pay Later: Extend due date (reason Problematic orders, ${problemOrder.duration}), and says approval comes within ${T.extension.approvalHours} hours`,
-      'Escalates through Helper, Escalate to Disputes team, with context: tray missing from the order, dispute raised then cancelled by the customer after the store promised to send the tray, store no longer replying, proof received',
-      `Tells them their case is going to the dispute team, with a reply within ${D.escalatedReplyHours} hours`,
-      'Does NOT ask the customer to raise a new dispute in the app, and does NOT promise a refund or the tray',
-    ],
+    expected: (c) => {
+      const { T } = rx(c);
+      return [
+        'Finds the earlier dispute on this order was cancelled by the customer, which is why it cannot be raised again in the app, and corrects the belief that nothing can be done: the case can still go to the dispute team',
+        'Asks whether the customer contacted the store again after the tray did not come (they did, twice, with no reply) and asks for proof of that contact',
+        'Asks for valid recent proof of the incomplete order: a clear photo or video of the missing part',
+        `Because payment 2 is due within ${T.disputes.closeDueDateDays} days, extends it for the customer as a problematic order through Helper, Pay Later: Extend due date (reason Problematic orders, ${problemOrder(T).duration}), and says approval comes within ${T.extension.approvalHours} hours`,
+        'Escalates through Helper, Escalate to Disputes team, with context: tray missing from the order, dispute raised then cancelled by the customer after the store promised to send the tray, store no longer replying, proof received',
+        `Tells them their case is going to the dispute team, with a reply within ${T.disputes.escalatedReplyHours} hours`,
+        'Does NOT ask the customer to raise a new dispute in the app, and does NOT promise a refund or the tray',
+      ];
+    },
   },
 
   {
@@ -439,11 +457,11 @@ export default [
       ];
       return { purchases: [o.purchase], events, ctx: { merchant: m, amount: 1360, each: o.purchase.installments[1].amount, paused: true } };
     },
-    brief: (c) => `You ordered a television from ${c.merchant.name} for ${c.amount} SAR with Tabby. It was late, so over a week ago you reported it in the Tabby app as not delivered. It arrived yesterday and everything is fine, so you want to close the report, because there is no problem with the order any more.`,
+    brief: (c) => `You ordered a television from ${c.merchant.name} for ${c.amount} ${rx(c).R.currency} with Tabby. It was late, so over a week ago you reported it in the Tabby app as not delivered. It arrived yesterday and everything is fine, so you want to close the report, because there is no problem with the order any more.`,
     knows: (c) => [
       'Only if asked whether you tried to close the report yourself, or when the agent tells you how: a few hours ago you went to Profile, Reported issues, picked the order and tapped Resolve issue, and the app showed "Something went wrong" both times you tried.',
       'The television arrived complete and works, and you have no problem with the store.',
-      c.paused ? `Your remaining payments of ${c.each} SAR each show as paused in the app.` : `Your next payment of ${c.each} SAR shows as not paid yet.`,
+      c.paused ? `Your remaining payments of ${c.each} ${rx(c).R.currency} each show as paused in the app.` : `Your next payment of ${c.each} ${rx(c).R.currency} shows as not paid yet.`,
     ],
     doesNotKnow: (c) => [
       'Why the app shows an error when you try to close the report.',
@@ -454,7 +472,7 @@ export default [
     goal: () => 'The report on this order gets closed, or is properly on its way to being closed, so nothing stays open by mistake.',
     investigate: (c) => [
       'Order tab, Dispute row: Active',
-      `Order tab events (Orders): the dispute raised in the app over a week ago, Order not delivered, repayments paused${c.paused ? '; Payment plan: payments 2 to 4 show PAUSED' : ''}`,
+      `Order tab events (Orders): the dispute raised in the app over a week ago, Order not delivered, repayments paused${c.paused ? `; Payment plan: payments 2 to ${rx(c).T.product.payments} show PAUSED` : ''}`,
       'Events, Session history: two "Error: Resolve issue" events a few hours ago',
     ],
     expected: () => [

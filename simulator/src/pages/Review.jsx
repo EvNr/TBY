@@ -15,7 +15,7 @@ import ArrowBack from '@mui/icons-material/ArrowBack';
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined';
 import { c } from '../theme.js';
 import { api } from '../api.js';
-import { StatusChip, fmtDmyTime } from '../crm/common.jsx';
+import { MarketProvider, StatusChip, fmtDmyTime, fmtSeconds, marketOf, regionLabel } from '../crm/common.jsx';
 import EvaluationTab from '../crm/EvaluationTab.jsx';
 import ReviewThread from '../crm/ReviewThread.jsx';
 import ManualAssessment from '../crm/ManualAssessment.jsx';
@@ -70,7 +70,10 @@ export default function Review() {
   }
   const t = data.ticket;
   const [statusLabel, statusTone] = STATUS[t.status] ?? [t.status, 'gray'];
+  // The ticket's market: its region, and the time zone its times show in, as the candidate saw them.
+  const market = marketOf(t);
   return (
+    <MarketProvider ticket={t}>
     <Box sx={{ minHeight: '100vh', bgcolor: c.page }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: { xs: 2, md: 3 }, py: 1.25, bgcolor: '#fff', borderBottom: `1px solid ${c.line}`, flexWrap: 'wrap' }}>
         <Button component={RouterLink} to="/admin" startIcon={<ArrowBack />} sx={{ color: c.text }}>Admin</Button>
@@ -97,12 +100,13 @@ export default function Review() {
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: { xs: 1.5, md: 3 }, bgcolor: '#fff', borderRadius: 3, p: 2, mb: 2 }}>
           {[
             ['Trainee', `${t.trainee} (${t.username})`],
+            ['Region', regionLabel(t.region ?? market.region)],
             ['Scenario', t.scenarioTitle],
             ['Customer', `${t.account.customer.name}, ${t.mood}`],
             ['Language, channel', `${t.customerLang === 'ar' ? 'Arabic' : 'English'}, ${t.channel === 'email' ? 'Email' : 'Chat'}`],
             ['Stage', t.stageLabel],
-            ['Opened', fmtDmyTime(t.openedAt)],
-            ['Finished', t.finishedAt ? fmtDmyTime(t.finishedAt) : '—'],
+            ['Opened', fmtDmyTime(t.openedAt, market.tz)],
+            ['Finished', t.finishedAt ? fmtDmyTime(t.finishedAt, market.tz) : '—'],
             ...(t.handover ? [['Handover from', t.handover.fromUser]] : []),
             ...(t.timeUp ? [['Submitted', 'Time ran out']] : []),
             ...(t.evaluation?.score !== undefined && t.evaluation?.score !== null ? [['Score', `${t.evaluation.score}, ${t.evaluation.band}${t.evaluation.cap?.applied ? ` (capped at ${t.evaluation.cap.limit})` : ''}`]] : []),
@@ -145,7 +149,7 @@ export default function Review() {
                 {t.activity.length === 0 && <Typography sx={{ fontSize: 13.5, color: c.label }}>Nothing recorded.</Typography>}
                 {t.activity.map((a, i) => (
                   <Box key={i} sx={{ display: 'flex', gap: 1, py: 0.5, borderBottom: `1px solid ${c.line}` }}>
-                    <Typography sx={{ fontSize: 12.5, color: c.label, flex: 'none', minWidth: 70, whiteSpace: 'nowrap' }}>{new Date(a.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</Typography>
+                    <Typography sx={{ fontSize: 12.5, color: c.label, flex: 'none', minWidth: 70, whiteSpace: 'nowrap' }}>{fmtSeconds(a.ts, market.tz)}</Typography>
                     <Typography sx={{ fontSize: 13.5, minWidth: 0, overflowWrap: 'anywhere' }}><b>{a.type.replace(/_/g, ' ')}</b> {a.detail}</Typography>
                   </Box>
                 ))}
@@ -161,5 +165,6 @@ export default function Review() {
         </Box>
       </Box>
     </Box>
+    </MarketProvider>
   );
 }

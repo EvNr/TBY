@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { db, nowIso, audit, DATA_DIR, isHosted } from './db.js';
+import { normRegion } from '../content/regions.js';
 
 const scrypt = promisify(scryptCb);
 const SESSION_HOURS = 12;
@@ -187,8 +188,9 @@ export async function login(username, secret, ip) {
   return { token, user: publicUser(current), maxAgeMs: SESSION_HOURS * 3600000 };
 }
 
+// region: the market the person is trained for, SA or GENERAL. Admins are SA unless set otherwise.
 export function publicUser(u) {
-  return { id: u.id, username: u.username, displayName: u.display_name, role: u.role };
+  return { id: u.id, username: u.username, displayName: u.display_name, role: u.role, region: normRegion(u.region) };
 }
 
 export async function logout(token) {
@@ -236,23 +238,26 @@ export function requireAuth(role) {
 
 // ── Admin operations ──────────────────────────────────────────────────────────
 // quota: how many tickets the trainee receives in total, or null for no limit besides the daily one.
-export async function createTrainee(displayName, cohort, actor, quota = null) {
+// region: the market the trainee is trained for, SA or GENERAL (content/regions.js).
+export async function createTrainee(displayName, cohort, actor, quota = null, region = 'SA') {
   const name = String(displayName).trim().slice(0, 80);
   const code = generateAccessCode();
   const hash = await hashSecret(normalizeCode(code));
   const username = await usernameFor(name);
+  const reg = normRegion(region);
   const row = await db.get(
-    'INSERT INTO users (username, display_name, role, secret_hash, cohort, ticket_quota, created_at) VALUES (?,?,?,?,?,?,?) RETURNING id',
+    'INSERT INTO users (username, display_name, role, secret_hash, cohort, ticket_quota, region, created_at) VALUES (?,?,?,?,?,?,?,?) RETURNING id',
     username,
     name,
     'trainee',
     hash,
     String(cohort || '').trim().slice(0, 60),
     quota,
+    reg,
     nowIso(),
   );
   await audit(actor, 'grant_access', username);
-  return { id: Number(row.id), displayName: name, username, accessCode: code };
+  return { id: Number(row.id), displayName: name, username, accessCode: code, region: reg };
 }
 
 export async function setTraineeAccess(id, active, actor) {

@@ -16,12 +16,15 @@ import {
   demoTicket, manualAssessment, saveManualAssessment, calibrationReport, tourState, kbTicketFor, logKbAsk,
   startAssessment, createPractice, expireDueAssessments,
 } from './tickets.js';
-import { listAssessments, saveAssessment, deleteAssessment, scenarioCatalog, assignAssessment, candidateState, TICKET_LANGS } from './assessment.js';
+import {
+  listAssessments, getAssessment, saveAssessment, deleteAssessment, scenarioCatalog, assignAssessment, candidateState, TICKET_LANGS, parseRegion, REGION_ERROR,
+} from './assessment.js';
 import { MOODS } from '../content/scenarios.js';
 import { askKb, searchKb } from './kbassist.js';
-import { ARTICLES, CATEGORIES, articleBySlug } from '../content/articles.js';
-import { ARTICLES_AR, CATEGORIES_AR } from '../content/articles.ar.js';
+import { articlesFor, articleBySlug } from '../content/articles.js';
+import { articlesArFor } from '../content/articles.ar.js';
 import { TRAINING, listTrainingValues } from '../content/training-config.js';
+import { REGIONS, normRegion } from '../content/regions.js';
 import { AiError, aiSetupWarnings, usageReport } from './ai.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +39,14 @@ function parseQuota(v) {
 }
 
 const LANG_ERROR = 'Choose English, Arabic or mixed.';
+
+// The market a request works in. A candidate always gets their own region, whatever they send. An
+// admin may choose one with ?region= (or region in the body), and otherwise gets their own, SA.
+function viewRegion(req) {
+  const own = normRegion(req.user.region);
+  if (req.user.role !== 'admin') return own;
+  return parseRegion(req.query.region ?? req.body?.region ?? own) ?? own;
+}
 
 const send = (res, r) => (r?.error ? res.status(r.status ?? 400).json({ error: r.error }) : res.json(r ?? { ok: true }));
 
@@ -103,7 +114,7 @@ export function buildApp() {
   const autoAssigned = (u) => u.role === 'trainee' && TRAINING.assignment.enabled;
   app.get('/api/tickets', anyUser, async (req, res) => {
     const { tickets, incoming, notice, assessment } = await listOpenTickets(req.user);
-    res.json({ tickets, incoming, notice, assessment, autoAssigned: autoAssigned(req.user), serverNow: nowIso(), maxOpenTabs: TRAINING.simulator.maxOpenTabs, extensionReasons: extensionReasons() });
+    res.json({ tickets, incoming, notice, assessment, autoAssigned: autoAssigned(req.user), serverNow: nowIso(), maxOpenTabs: TRAINING.simulator.maxOpenTabs, extensionReasons: extensionReasons(req.user.region) });
   });
   // The candidate is ready: the clock starts and customers begin to arrive.
   app.post('/api/assessment/start', anyUser, async (req, res) => {
@@ -116,8 +127,13 @@ export function buildApp() {
   app.post('/api/tickets', anyUser, async (req, res) => {
     // Trainees do not pick tickets. They arrive on their own, see deliverTickets in tickets.js.
     if (autoAssigned(req.user)) return res.status(403).json({ error: 'Tickets are assigned to you automatically.' });
-    // Only admins can pick. For trainees every customer is a surprise.
-    const opts = req.user.role === 'admin' ? { lang: req.body?.lang, scenarioId: req.body?.scenarioId, moodKey: req.body?.moodKey, channel: req.body?.channel } : {};
+    // Only admins can pick. For trainees every customer is a surprise. An admin may also pick the region.
+    let opts = {};
+    if (req.user.role === 'admin') {
+      const region = parseRegion(req.body?.region ?? req.user.region);
+      if (!region) return res.status(400).json({ error: REGION_ERROR });
+      opts = { lang: req.body?.lang, scenarioId: req.body?.scenarioId, moodKey: req.body?.moodKey, channel: req.body?.channel, region };
+    }
     send(res, await createTicket(req.user, opts));
   });
   app.post('/api/tickets/:id/messages', anyUser, async (req, res) => {
@@ -200,9 +216,9 @@ export function buildApp() {
     const mode = !st.done ? 'auto' : !st.offered && st.doneSession !== req.user.token_hash ? 'offer' : 'none';
     res.json({ mode });
   });
-  // A sample ticket to show under the CRM tour, never stored.
+  // A sample ticket to show under the CRM tour, never stored. A customer of the viewer's region.
   app.get('/api/tour/crm/practice', anyUser, (req, res) => {
-    res.json({ ticket: demoTicket(req.user) });
+    res.json({ ticket: demoTicket(req.user, viewRegion(req)) });
   });
   // A run started. Kept for the record only: it decides nothing.
   app.post('/api/tour/:page/seen', anyUser, async (req, res) => {
@@ -227,10 +243,12 @@ export function buildApp() {
   });
 
   // ── Knowledge base ──────────────────────────────────────────────────────────
+  // Every route reads the Knowledge Hub of the person's region (viewRegion): a candidate never sees
+  // another market's articles.
   const activeTicket = (req) => kbTicketFor(req.user);
   const kbLang = (req) => (req.query.lang === 'ar' ? 'ar' : 'en');
-  const inLang = (a, lang) => (lang === 'ar' ? { ...a, ...ARTICLES_AR[a.slug] } : a);
-  const categoryIn = (c, lang) => (lang === 'ar' ? { ...c, ...CATEGORIES_AR[c.slug] } : c);
+  const inLang = (a, lang, region) => (lang === 'ar' ? { ...a, ...articlesArFor(region).ARTICLES_AR[a.slug] } : a);
+  const categoryIn = (c, lang, region) => (lang === 'ar' ? { ...c, ...articlesArFor(region).CATEGORIES_AR[c.slug] } : c);
   const articleMeta = (a) => ({ slug: a.slug, category: a.category, title: a.title, description: a.description });
 
   // Whether "Ask the Knowledge Hub" is on for this person. Admins always have it. For a candidate,
@@ -238,10 +256,15 @@ export function buildApp() {
   const assistantAllowed = async (user) => user.role === 'admin' || (await candidateState(user)).kbAssistant;
   app.get('/api/kb', anyUser, async (req, res) => {
     const lang = kbLang(req);
+    const region = viewRegion(req);
+    const { CATEGORIES, ARTICLES } = articlesFor(region);
+    const R = REGIONS[region];
     res.json({
-      categories: CATEGORIES.map((c) => categoryIn(c, lang)),
-      articles: ARTICLES.map((a) => articleMeta(inLang(a, lang))),
+      categories: CATEGORIES.map((c) => categoryIn(c, lang, region)),
+      articles: ARTICLES.map((a) => articleMeta(inLang(a, lang, region))),
       assistant: await assistantAllowed(req.user),
+      region,
+      market: { country: R.country, countryAr: R.countryAr, label: R.label },
     });
   });
   app.get('/api/kb/search', anyUser, async (req, res) => {
@@ -249,7 +272,7 @@ export function buildApp() {
     if (!q) return res.json({ results: [] });
     const t = await activeTicket(req);
     if (t) await logServerActivity(t, 'kb_search', q);
-    res.json({ results: searchKb(q, kbLang(req)) });
+    res.json({ results: searchKb(q, kbLang(req), viewRegion(req)) });
   });
   // Ask the Knowledge Hub: an AI answer from the articles only. It cannot see the customer.
   app.post('/api/kb/ask', anyUser, async (req, res) => {
@@ -264,29 +287,30 @@ export function buildApp() {
     // Every question a candidate asks during their assessment is counted for the admin.
     if (req.user.role === 'trainee' && req.user.assessment_started_at) await db.run('UPDATE users SET kb_asks=kb_asks+1 WHERE id=?', req.user.id);
     try {
-      res.json(await askKb(q, lang));
+      res.json(await askKb(q, lang, viewRegion(req)));
     } catch (err) {
       if (err instanceof AiError) return res.status(503).json({ error: err.message });
       throw err;
     }
   });
   app.get('/api/kb/articles/:slug', anyUser, async (req, res) => {
-    const source = articleBySlug(req.params.slug);
+    const region = viewRegion(req);
+    const source = articleBySlug(req.params.slug, region);
     if (!source) return res.status(404).json({ error: 'Article not found.' });
     const lang = kbLang(req);
     const t = await activeTicket(req);
     if (t) await logServerActivity(t, 'kb_open', `${source.title}${lang === 'ar' ? ' (Arabic version)' : ''}`);
     res.json({
       article: {
-        ...inLang(source, lang),
-        related: source.related.map((s) => articleMeta(inLang(articleBySlug(s), lang))),
-        crumbs: categoryIn(CATEGORIES.find((c) => c.slug === source.category), lang),
+        ...inLang(source, lang, region),
+        related: source.related.map((s) => articleBySlug(s, region)).filter(Boolean).map((a) => articleMeta(inLang(a, lang, region))),
+        crumbs: categoryIn(articlesFor(region).CATEGORIES.find((c) => c.slug === source.category), lang, region),
       },
     });
   });
   app.post('/api/kb/article-search', anyUser, async (req, res) => {
     const t = await activeTicket(req);
-    const a = articleBySlug(String(req.body?.slug ?? ''));
+    const a = articleBySlug(String(req.body?.slug ?? ''), viewRegion(req));
     if (t && a) await logServerActivity(t, 'kb_article_search', `"${String(req.body?.q ?? '').slice(0, 120)}" in ${a.title}`);
     res.json({ ok: true });
   });
@@ -300,10 +324,11 @@ export function buildApp() {
     await expireDueAssessments();
     const rows = await db.all(
       `SELECT u.id, u.username, u.display_name AS "displayName", u.status, u.cohort, u.ticket_quota AS "ticketQuota", u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt",
-              u.assessment_id AS "assessmentId", a.name AS "assessmentName", u.assessment_started_at AS "startedAt", u.assessment_ends_at AS "endsAt", u.kb_asks AS "kbAsks", u.ticket_lang AS "ticketLang",
+              u.assessment_id AS "assessmentId", a.name AS "assessmentName", u.assessment_started_at AS "startedAt", u.assessment_ends_at AS "endsAt", u.kb_asks AS "kbAsks", u.ticket_lang AS "ticketLang", u.region,
               (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.practice=0 AND t.status NOT IN ('creating','queued')) AS tickets,
               (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.practice=0 AND t.status NOT IN ('creating','queued') AND t.ctx_json NOT LIKE '%"handover":%') AS "itemTickets",
               (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.practice=0 AND t.status IN ('open','creating')) AS "openTickets",
+              (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.practice=1 AND t.status<>'creating') AS "practiceTickets",
               (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL) AS graded,
               (SELECT ROUND(AVG(t.score)) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL) AS "avgScore",
               (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.expires_at>?) AS "signedIn"
@@ -319,9 +344,10 @@ export function buildApp() {
         // An assessment counts its own tickets; handovers come on top of them.
         const received = r.assessmentId ? Number(r.itemTickets) : Number(r.tickets);
         const done = items !== null && received >= items && Number(r.openTickets) === 0;
-        // not_started, in_progress, time_up or finished.
-        const progress = !r.startedAt ? 'not_started' : timeUp ? 'time_up' : done ? 'finished' : 'in_progress';
-        return { ...r, kbAsks: Number(r.kbAsks ?? 0), assessmentTickets: items, assessmentReceived: r.assessmentId ? received : null, progress };
+        // not_started, practice_only (handled practice customers but never pressed Start), in_progress,
+        // time_up or finished.
+        const progress = !r.startedAt ? (Number(r.practiceTickets) > 0 ? 'practice_only' : 'not_started') : timeUp ? 'time_up' : done ? 'finished' : 'in_progress';
+        return { ...r, region: normRegion(r.region), practiceTickets: Number(r.practiceTickets ?? 0), kbAsks: Number(r.kbAsks ?? 0), assessmentTickets: items, assessmentReceived: r.assessmentId ? received : null, progress };
       })),
     });
   });
@@ -333,13 +359,20 @@ export function buildApp() {
     if (!names.length) return res.status(400).json({ error: 'Enter at least one name.' });
     const quota = parseQuota(req.body?.ticketQuota);
     if (quota === undefined) return res.status(400).json({ error: QUOTA_ERROR });
+    // The market the candidates are trained for. SA when not given.
+    const region = parseRegion(req.body?.region);
+    if (!region) return res.status(400).json({ error: REGION_ERROR });
     const assessmentId = req.body?.assessmentId ? Number(req.body.assessmentId) : null;
-    if (assessmentId !== null && !(await listAssessments()).some((a) => a.id === assessmentId)) return res.status(400).json({ error: 'Choose an existing assessment.' });
+    if (assessmentId !== null) {
+      const chosen = (await listAssessments()).find((a) => a.id === assessmentId);
+      if (!chosen) return res.status(400).json({ error: 'Choose an existing assessment.' });
+      if (chosen.region !== region) return res.status(409).json({ error: `This assessment is for ${REGIONS[chosen.region].label} candidates.` });
+    }
     const ticketLang = req.body?.ticketLang ?? 'mixed';
     if (!TICKET_LANGS.includes(ticketLang)) return res.status(400).json({ error: LANG_ERROR });
     const created = [];
     for (const n of names) {
-      const t = await createTrainee(n, req.body?.cohort, req.user.username, quota);
+      const t = await createTrainee(n, req.body?.cohort, req.user.username, quota, region);
       if (assessmentId !== null) await assignAssessment(t.id, assessmentId, req.user);
       if (ticketLang !== 'mixed') await db.run('UPDATE users SET ticket_lang=? WHERE id=?', ticketLang, t.id);
       created.push(t);
@@ -363,6 +396,31 @@ export function buildApp() {
     if (r.changes !== 1) return res.status(404).json({ error: 'Trainee not found.' });
     await audit(req.user.username, 'set_ticket_language', `${req.params.id}: ${lang}`);
     res.json({ ok: true, ticketLang: lang });
+  });
+  // Which market a candidate is trained for: SA or GENERAL. It cannot change once they have started.
+  // Their assessment must be of the new region, or none.
+  app.post('/api/admin/trainees/:id/region', admin, async (req, res) => {
+    const region = req.body?.region ? parseRegion(req.body.region) : undefined;
+    if (!region) return res.status(400).json({ error: REGION_ERROR });
+    const id = Number(req.params.id);
+    const u = await db.get("SELECT assessment_id, assessment_started_at FROM users WHERE id=? AND role='trainee'", id);
+    if (!u) return res.status(404).json({ error: 'Trainee not found.' });
+    const started = { error: 'This candidate has already started. Their region cannot be changed now.' };
+    if (u.assessment_started_at) return res.status(409).json(started);
+    const a = await getAssessment(u.assessment_id);
+    if (a && a.region !== region) return res.status(409).json({ error: `This candidate's assessment is for ${REGIONS[a.region].label} candidates. Choose another assessment, or none, first.` });
+    // The start and the assessment are checked again in the write, so neither can change in between.
+    const r = await db.run(
+      "UPDATE users SET region=? WHERE id=? AND role='trainee' AND assessment_started_at IS NULL AND COALESCE(assessment_id, 0)=?",
+      region,
+      id,
+      u.assessment_id === null || u.assessment_id === undefined ? 0 : Number(u.assessment_id),
+    );
+    if (r.changes !== 1) return res.status(409).json(started);
+    // A practice customer of the old region is put away. The next one is of the new region.
+    await db.run("UPDATE tickets SET status='archived', customer_typing=0, version=version+1 WHERE user_id=? AND practice=1 AND status IN ('open','creating')", id);
+    await audit(req.user.username, 'set_region', `${id}: ${region}`);
+    res.json({ ok: true, region });
   });
   // Which assessment a candidate takes. It cannot change once they have started.
   app.post('/api/admin/trainees/:id/assessment', admin, async (req, res) => {
@@ -443,12 +501,17 @@ export function buildApp() {
   app.post('/api/admin/assessments/:id/delete', admin, async (req, res) => {
     send(res, await deleteAssessment(Number(req.params.id), req.user));
   });
-  // The scenarios and customer moods an admin can put in an assessment.
+  // The scenarios and customer moods an admin can put in an assessment of one region (?region=).
   app.get('/api/admin/scenarios', admin, (req, res) => {
-    res.json({ scenarios: scenarioCatalog(), moods: Object.entries(MOODS).map(([key, m]) => ({ key, label: m.label })) });
+    const region = parseRegion(req.query.region ?? req.user.region);
+    if (!region) return res.status(400).json({ error: REGION_ERROR });
+    res.json({ region, scenarios: scenarioCatalog(region), moods: Object.entries(MOODS).map(([key, m]) => ({ key, label: m.label })) });
   });
+  // The training values of one region (?region=).
   app.get('/api/admin/training-values', admin, (req, res) => {
-    res.json({ values: listTrainingValues() });
+    const region = parseRegion(req.query.region ?? req.user.region);
+    if (!region) return res.status(400).json({ error: REGION_ERROR });
+    res.json({ region, values: listTrainingValues(region) });
   });
   app.get('/api/admin/usage', admin, async (req, res) => {
     res.json(await usageReport());

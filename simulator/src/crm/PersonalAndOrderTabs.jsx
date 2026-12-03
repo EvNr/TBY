@@ -21,7 +21,7 @@ import AddOutlined from '@mui/icons-material/AddOutlined';
 import CreditCardOutlined from '@mui/icons-material/CreditCardOutlined';
 import CheckCircleOutline from '@mui/icons-material/CheckCircleOutlineOutlined';
 import { c } from '../theme.js';
-import { Amount, DecorIcon, GrayChip, Kv, MerchantLogo, Section, StatusChip, fmtDate, fmtNum, Riyal, splitSx, splitLeftSx } from './common.jsx';
+import { Amount, CurrencySign, DecorIcon, GrayChip, Kv, MerchantLogo, Section, StatusChip, fmtDate, fmtNum, splitSx, splitLeftSx, useMarket } from './common.jsx';
 import EventsPanel from './EventsPanel.jsx';
 import { logActivity } from '../api.js';
 
@@ -52,11 +52,15 @@ const CollectionCard = ({ label, children }) => (
     <Typography sx={{ color: c.label, fontSize: 13, textDecoration: 'underline dotted' }}>{label}</Typography>
   </Box>
 );
-const money = (v) => <><Riyal size={13} />{fmtNum(v)}</>;
+const money = (v) => <><CurrencySign size={13} />{fmtNum(v)}</>;
 
 export function PersonalTab({ ticket, onProcedure, simple = false }) {
   const cust = ticket.account.customer;
   const col = cust.collections;
+  const { tz, idName, phoneIdCheck } = useMarket();
+  // The ID's name in this market (National ID, Emirates ID). The phone-to-ID check exists only in
+  // markets that have one.
+  const idLabel = cust.nationalId.label ?? idName;
   const [menu, setMenu] = useState(null);
   const blockedByAgent = cust.restrictions.some((r) => r.group === 'Antifraud');
   const act = (name) => {
@@ -95,19 +99,19 @@ export function PersonalTab({ ticket, onProcedure, simple = false }) {
           <Kv label="Password">{cust.password}</Kv>
         </Section>
         <Section
-          title={<Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>National ID <VerifiedUserOutlined sx={{ fontSize: 17, color: c.green }} /></Box>}
-          right={simple ? null : <DecorIcon label="National ID actions" icon={<MoreHoriz />} />}
+          title={<Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>{idLabel} <VerifiedUserOutlined sx={{ fontSize: 17, color: c.green }} /></Box>}
+          right={simple ? null : <DecorIcon label={`${idLabel} actions`} icon={<MoreHoriz />} />}
         >
           <Kv label="ID number">{cust.nationalId.masked}</Kv>
           <Kv label="Expires">
-            <Box component="span" sx={{ color: Date.parse(cust.nationalId.expires) < Date.now() ? c.red : 'inherit' }}>{fmtDate(cust.nationalId.expires)}</Box>
+            <Box component="span" sx={{ color: Date.parse(cust.nationalId.expires) < Date.now() ? c.red : 'inherit' }}>{fmtDate(cust.nationalId.expires, tz)}</Box>
           </Kv>
           <Kv label="Gender">{cust.nationalId.gender}</Kv>
-          <Kv label="Date of birth">{fmtDate(cust.nationalId.dob)}</Kv>
-          <Kv label="Tahaquq status"><StatusChip label={cust.nationalId.tahaquq} /></Kv>
+          <Kv label="Date of birth">{fmtDate(cust.nationalId.dob, tz)}</Kv>
+          {cust.nationalId.tahaquq && phoneIdCheck && <Kv label={`${phoneIdCheck} status`}><StatusChip label={cust.nationalId.tahaquq} /></Kv>}
         </Section>
         <Section title="Onboarding data">
-          <Kv label="Date of registration">{fmtDate(cust.registeredAt)}</Kv>
+          <Kv label="Date of registration">{fmtDate(cust.registeredAt, tz)}</Kv>
         </Section>
         {!simple && <Section title="Other contact information" right={<DecorIcon label="Add contact" icon={<AddOutlined sx={{ fontSize: 19 }} />} />}>{null}</Section>}
         <Section title={<Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}>Collections <StatusChip label="SUCCESS" /></Box>}>
@@ -147,12 +151,13 @@ export function PersonalTab({ ticket, onProcedure, simple = false }) {
 
 function InstallmentRow({ i, total }) {
   const [open, setOpen] = useState(false);
+  const { tz } = useMarket();
   return (
     <Box sx={{ py: 0.75 }}>
       <Box role="button" tabIndex={0} onClick={() => setOpen((o) => !o)} onKeyDown={(e) => e.key === 'Enter' && setOpen((o) => !o)} sx={{ display: 'flex', alignItems: 'center', cursor: 'pointer' }}>
         {open ? <ExpandMore sx={{ fontSize: 18, color: c.label, mr: 1 }} /> : <ChevronRight sx={{ fontSize: 18, color: c.label, mr: 1 }} />}
         <Box sx={{ flex: 1 }}>
-          <Typography sx={{ fontSize: 15 }}>{fmtDate(i.due)}</Typography>
+          <Typography sx={{ fontSize: 15 }}>{fmtDate(i.due, tz)}</Typography>
           <Typography sx={{ fontSize: 13, color: c.label }}>{i.n} of {total}</Typography>
         </Box>
         <Box sx={{ textAlign: 'right' }}>
@@ -165,7 +170,7 @@ function InstallmentRow({ i, total }) {
       </Box>
       {open && (
         <Box sx={{ pl: 3.25, pt: 0.5, fontSize: 13, color: c.label }}>
-          {i.originalDue ? <div>Original due date: {fmtDate(i.originalDue)}</div> : null}
+          {i.originalDue ? <div>Original due date: {fmtDate(i.originalDue, tz)}</div> : null}
           <div>{i.extended ? 'This installment has been extended once.' : 'Not extended before.'}</div>
           {i.status === 'PAUSED' && <div>Paused while the dispute on this order is reviewed.</div>}
         </Box>
@@ -178,6 +183,7 @@ export function OrderTab({ ticket, purchase: p, onHelperForm, simple = false }) 
   const [merchantEl, setMerchantEl] = useState(null);
   const [dash, setDash] = useState(false);
   const [menu, setMenu] = useState(null);
+  const { tz } = useMarket();
   const r = p.receipt;
   const active = ticket.status === 'open';
   const receiptRow = (label, value, strong) => (
@@ -235,7 +241,7 @@ export function OrderTab({ ticket, purchase: p, onHelperForm, simple = false }) 
             <Link component="button" onClick={() => { logActivity(ticket.id, 'merchant_dashboard', `${p.merchant.name}: status ${p.merchantStatus}`); setDash(true); }} sx={{ color: c.purple, fontSize: 14 }} underline="none">…{p.shortId}</Link>
           </Kv>
           <Kv label="Order number"><Box component="span" sx={{ color: c.purple }}>{p.orderNumber}</Box></Kv>
-          <Kv label="Order date">{fmtDate(p.date)}</Kv>
+          <Kv label="Order date">{fmtDate(p.date, tz)}</Kv>
           <Kv label="Amount due"><Amount value={p.amountDue} /></Kv>
           <Kv label="Current overdue days">{p.currentOverdue}</Kv>
           <Kv label="Historical overdue days">{p.historicalOverdue}</Kv>
@@ -269,7 +275,7 @@ export function OrderTab({ ticket, purchase: p, onHelperForm, simple = false }) 
           <Kv label="Refund status">{p.status === 'REFUNDED' ? 'Refunded' : p.merchantRefundStatus ?? 'No refund'}</Kv>
           <Kv label="Order number">{p.orderNumber}</Kv>
           <Kv label="Payment ID">…{p.shortId}</Kv>
-          <Kv label="Created">{fmtDate(p.date)}</Kv>
+          <Kv label="Created">{fmtDate(p.date, tz)}</Kv>
           <Kv label="Amount"><Amount value={r.orderTotal} /></Kv>
         </DialogContent>
       </Dialog>

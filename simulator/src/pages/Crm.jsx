@@ -28,7 +28,7 @@ import CloseOutlined from '@mui/icons-material/CloseOutlined';
 import ConfirmationNumberOutlined from '@mui/icons-material/ConfirmationNumberOutlined';
 import { c } from '../theme.js';
 import { api, logActivity, setActivityPaused } from '../api.js';
-import { fmtClock, fmtDmyTime, useNow } from '../crm/common.jsx';
+import { MarketProvider, fmtClock, fmtDmyTime, useNow } from '../crm/common.jsx';
 import ChatPanel from '../crm/ChatPanel.jsx';
 import EventsPanel from '../crm/EventsPanel.jsx';
 import { DetailsTab, PIPELINE, ProductsTab, TicketTab } from '../crm/TicketDetailsTabs.jsx';
@@ -37,7 +37,7 @@ import EvaluationTab from '../crm/EvaluationTab.jsx';
 import Helper from '../crm/Helper.jsx';
 import { TourHost } from '../tour.jsx';
 import { crmTour } from '../tourText.js';
-import { AssessmentBar, FinishedScreen, InstructionsScreen, PracticePanel, guideText, readGuideLang, saveGuideLang } from './Instructions.jsx';
+import { AssessmentBar, FinishedScreen, InstructionsScreen, PracticeBar, PracticePanel, guideText, readGuideLang, saveGuideLang } from './Instructions.jsx';
 
 const FINISH = new Set(['RE', 'CL', 'ES']);
 
@@ -259,7 +259,9 @@ function TicketView({ ticket, user, visible, reasons, onTicket, onPickStage, onE
     logActivity(ticket.id, 'tab_open', 'Products');
   }, [simple, visible, ticket.id]);
 
+  // Every amount, ID name, date and time on this ticket follows its own market.
   return (
+    <MarketProvider ticket={ticket}>
     <Box sx={{ display: visible ? 'grid' : 'none', gridTemplateColumns: fullscreen ? '1fr' : 'minmax(340px, 34%) minmax(0, 1fr)', gap: 1.5, flex: 1, minHeight: 0, p: 1.25, pb: 2.5 }}>
       <ChatPanel ticket={ticket} user={user} visible={visible} onTicket={onTicket} fullscreen={fullscreen} onToggleFullscreen={() => setFullscreen((f) => !f)} simple={simple} />
       {!fullscreen && (
@@ -279,6 +281,7 @@ function TicketView({ ticket, user, visible, reasons, onTicket, onPickStage, onE
       )}
       {visible && <Helper ticket={ticket} onTicket={onTicket} reasons={reasons} externalForm={externalForm} onExternalFormHandled={() => setExternalForm(null)} />}
     </Box>
+    </MarketProvider>
   );
 }
 
@@ -301,7 +304,7 @@ function MyResults({ open, onClose }) {
         {!rows && !error && <CircularProgress size={24} />}
         {rows?.length === 0 && <Typography sx={{ color: c.label }}>No graded tickets yet.</Typography>}
         {ticket ? (
-          <EvaluationTab ticket={ticket} onTicket={setTicket} />
+          <MarketProvider ticket={ticket}><EvaluationTab ticket={ticket} onTicket={setTicket} /></MarketProvider>
         ) : (
           rows?.map((r) => (
             <Box
@@ -594,7 +597,7 @@ export default function Crm({ user, onSignedOut }) {
         mutation.current += 1;
         finishedRefs.current.add(ticket.ref);
         setTickets((list) => list?.filter((x) => x.id !== ticket.id) ?? list);
-        setInfo(ticket.practice ? 'Practice ticket closed. Nothing was scored.' : 'Ticket finished. The next customer will be assigned to you shortly.');
+        setInfo(ticket.practice ? 'Practice ticket closed. Nothing was scored. When you are ready, press "Start the assessment".' : 'Ticket finished. The next customer will be assigned to you shortly.');
       }
     } catch (err) {
       setError(err.message);
@@ -757,6 +760,7 @@ export default function Crm({ user, onSignedOut }) {
           onTour={() => setTourStart((n) => n + 1)}
           onPractice={startPractice}
           onInstructions={() => setShowGuide(true)}
+          onStart={startAssessment}
         />
       ) : tickets.length === 0 && autoAssigned ? (
         <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', p: 2 }}>
@@ -806,6 +810,10 @@ export default function Crm({ user, onSignedOut }) {
         </Box>
       ) : (
         <>
+          {/* On a practice customer, a reminder that it does not count, with the Start button right there. */}
+          {notStarted && !practiceMode && tickets.some((t) => t.practice && t.id === activeId) && (
+            <PracticeBar state={assessment} lang={guideLang} busy={busyStart || creating} onStart={startAssessment} />
+          )}
           {practiceMode && <TicketView ticket={practice} user={user} visible reasons={reasons} onTicket={() => {}} onPickStage={() => {}} onError={() => {}} simple={simple} />}
           {tickets.map((t) => (
             <TicketView key={t.id} ticket={t} user={user} visible={!practiceMode && t.id === activeId} reasons={reasons} onTicket={onTicket} onPickStage={(stage) => pickStage(t, stage)} onError={setError} simple={simple} />

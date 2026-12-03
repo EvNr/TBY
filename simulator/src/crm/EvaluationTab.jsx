@@ -8,7 +8,7 @@ import Link from '@mui/material/Link';
 import CheckCircleOutline from '@mui/icons-material/CheckCircleOutlineOutlined';
 import HighlightOff from '@mui/icons-material/HighlightOff';
 import { c } from '../theme.js';
-import { StatusChip } from './common.jsx';
+import { StatusChip, useMarket } from './common.jsx';
 import { api } from '../api.js';
 
 const HANDLING = { met: 'Met', partly_met: 'Partly', not_met: 'Missed', not_applicable: 'N/A' };
@@ -61,6 +61,8 @@ export default function EvaluationTab({ ticket, onTicket, retryUrl }) {
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState('');
   const e = ticket.evaluation;
+  // Admins open the article of the ticket's region, whatever their own region is.
+  const { region } = useMarket();
 
   if (ticket.status === 'grading') {
     return (
@@ -189,7 +191,7 @@ export default function EvaluationTab({ ticket, onTicket, retryUrl }) {
         {e.kb.map((k, i) => (
           <React.Fragment key={k.slug}>
             {i > 0 && ', '}
-            <Link href={`/kb/article/${k.slug}`} target="_blank" rel="noopener" sx={{ color: c.purple }}>{k.title}</Link>
+            <Link href={`/kb/article/${k.slug}?region=${region}`} target="_blank" rel="noopener" sx={{ color: c.purple }}>{k.title}</Link>
           </React.Fragment>
         ))}
       </Typography>

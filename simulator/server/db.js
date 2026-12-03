@@ -15,7 +15,7 @@ export const isHosted = () => Boolean(process.env.DATABASE_URL || process.env.PO
 // Bump when the schema changes, so a hosted database re-runs the statements on its next cold start.
 // They are all IF NOT EXISTS, so a new column on an existing table also needs an
 // ALTER TABLE ... ADD COLUMN IF NOT EXISTS added to the list for Postgres.
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 const toDollar = (sql) => {
   let n = 0;
@@ -124,6 +124,7 @@ const TABLES = (idColumn, realType) => [
     assessment_ends_at TEXT,
     kb_asks INTEGER NOT NULL DEFAULT 0,
     ticket_lang TEXT NOT NULL DEFAULT 'mixed',
+    region TEXT NOT NULL DEFAULT 'SA',
     created_at TEXT NOT NULL,
     last_active_at TEXT
   )`,
@@ -244,6 +245,7 @@ async function upgradeOldSqlite(d) {
   if (!userColumns.includes('assessment_ends_at')) await d.run('ALTER TABLE users ADD COLUMN assessment_ends_at TEXT', []);
   if (!userColumns.includes('kb_asks')) await d.run('ALTER TABLE users ADD COLUMN kb_asks INTEGER NOT NULL DEFAULT 0', []);
   if (!userColumns.includes('ticket_lang')) await d.run("ALTER TABLE users ADD COLUMN ticket_lang TEXT NOT NULL DEFAULT 'mixed'", []);
+  if (!userColumns.includes('region')) await d.run("ALTER TABLE users ADD COLUMN region TEXT NOT NULL DEFAULT 'SA'", []);
   if (!columns.includes('practice')) await d.run('ALTER TABLE tickets ADD COLUMN practice INTEGER NOT NULL DEFAULT 0', []);
   if (addStarted) await d.run(LEGACY_STARTED, []);
   await d.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_ref ON tickets(ref)', []);
@@ -271,6 +273,8 @@ const POSTGRES_UPGRADES = [
   'ALTER TABLE users ADD COLUMN IF NOT EXISTS kb_asks INTEGER NOT NULL DEFAULT 0',
   // Which language a candidate's tickets are in: en, ar, or mixed.
   "ALTER TABLE users ADD COLUMN IF NOT EXISTS ticket_lang TEXT NOT NULL DEFAULT 'mixed'",
+  // The market a candidate is trained for: SA or GENERAL (see content/regions.js). Existing candidates are Saudi.
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS region TEXT NOT NULL DEFAULT 'SA'",
   // A practice ticket: untimed and never graded, for exploring the CRM before the assessment.
   'ALTER TABLE tickets ADD COLUMN IF NOT EXISTS practice INTEGER NOT NULL DEFAULT 0',
   LEGACY_STARTED,

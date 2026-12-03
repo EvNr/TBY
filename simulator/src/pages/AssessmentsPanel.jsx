@@ -1,5 +1,6 @@
 // AssessmentsPanel: admins build fixed assessments: which tickets, in what order, in which language,
-// channel and customer mood, with a time limit and the tools candidates may use.
+// channel and customer mood, with a time limit and the tools candidates may use. Each assessment is
+// for one region, and only that region's scenarios can be picked.
 import React, { useEffect, useState } from 'react';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
@@ -14,23 +15,45 @@ import Alert from '@mui/material/Alert';
 import LinearProgress from '@mui/material/LinearProgress';
 import Autocomplete from '@mui/material/Autocomplete';
 import Tooltip from '@mui/material/Tooltip';
+import Chip from '@mui/material/Chip';
 import ArrowUpward from '@mui/icons-material/ArrowUpward';
 import ArrowDownward from '@mui/icons-material/ArrowDownward';
 import DeleteOutline from '@mui/icons-material/DeleteOutlineOutlined';
 import AddOutlined from '@mui/icons-material/AddOutlined';
 import { api } from '../api.js';
 import { c } from '../theme.js';
+import { REGION_OPTIONS, normRegion, regionLabel } from '../crm/common.jsx';
 
 const card = { p: 2.5, borderRadius: 3.5 };
 const dark = { bgcolor: c.dark, '&:hover': { bgcolor: '#000' } };
 const LANGS = [['any', 'Any'], ['en', 'English'], ['ar', 'Arabic']];
 const CHANNELS = [['any', 'Any'], ['chat', 'Chat'], ['email', 'Email']];
-const blank = () => ({ name: '', timeLimitMin: '', maxAtOnce: 1, kbAssistant: false, handover: false, items: [{ scenarios: [], lang: 'en', channel: 'chat', mood: 'any' }] });
+// A new assessment has no region until the admin picks one.
+const blank = () => ({ name: '', region: '', timeLimitMin: '', maxAtOnce: 1, kbAssistant: false, handover: false, items: [{ scenarios: [], lang: 'en', channel: 'chat', mood: 'any' }] });
 
-function Editor({ initial, catalog, moods, onSaved, onCancel }) {
-  const [a, setA] = useState(() => ({ ...initial, timeLimitMin: initial.timeLimitMin ?? '' }));
+function Editor({ initial, moods, onSaved, onCancel }) {
+  // Saved assessments from before regions are Saudi.
+  const [a, setA] = useState(() => ({ ...initial, region: initial.region === '' ? '' : normRegion(initial.region), timeLimitMin: initial.timeLimitMin ?? '' }));
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [catalog, setCatalog] = useState([]);
+  // Once candidates have it, the region stays as it is.
+  const regionFixed = Boolean(a.id) && a.candidates > 0;
+  useEffect(() => {
+    if (!a.region) {
+      setCatalog([]);
+      return undefined;
+    }
+    let live = true;
+    api.get(`/api/admin/scenarios?region=${a.region}`).then((d) => {
+      if (!live) return;
+      setCatalog(d.scenarios);
+      // A scenario that does not serve this region cannot stay in the assessment.
+      const ids = new Set(d.scenarios.map((s) => s.id));
+      setA((x) => ({ ...x, items: x.items.map((it) => ({ ...it, scenarios: it.scenarios.filter((id) => ids.has(id)) })) }));
+    }).catch((e) => live && setError(e.message));
+    return () => { live = false; };
+  }, [a.region]);
   const set = (patch) => setA((x) => ({ ...x, ...patch }));
   const setItem = (i, patch) => setA((x) => ({ ...x, items: x.items.map((it, j) => (j === i ? { ...it, ...patch } : it)) }));
   const move = (i, d) => setA((x) => {
@@ -58,8 +81,19 @@ function Editor({ initial, catalog, moods, onSaved, onCancel }) {
     <Paper elevation={0} sx={{ ...card, mb: 2 }}>
       <Typography sx={{ fontWeight: 600, fontSize: 18, mb: 2 }}>{a.id ? 'Edit assessment' : 'New assessment'}</Typography>
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '2fr 1fr 1fr' }, gap: 2, mb: 2 }}>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '2fr 1fr 1fr 1fr' }, gap: 2, mb: 2 }}>
         <TextField label="Name" value={a.name} onChange={(e) => set({ name: e.target.value })} />
+        <TextField
+          select
+          required
+          label="Region"
+          value={a.region}
+          disabled={regionFixed}
+          onChange={(e) => set({ region: e.target.value })}
+          helperText={regionFixed ? 'Fixed: candidates have this assessment.' : 'Sets which scenarios you can pick.'}
+        >
+          {REGION_OPTIONS.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
+        </TextField>
         <TextField label="Time limit in minutes" type="number" value={a.timeLimitMin} onChange={(e) => set({ timeLimitMin: e.target.value })} helperText="Empty for no limit" slotProps={{ htmlInput: { min: 5, max: 480 } }} />
         <TextField select label="Customers at once" value={a.maxAtOnce} onChange={(e) => set({ maxAtOnce: Number(e.target.value) })}>
           {[1, 2, 3].map((n) => <MenuItem key={n} value={n}>{n}</MenuItem>)}
@@ -79,12 +113,13 @@ function Editor({ initial, catalog, moods, onSaved, onCancel }) {
           <Autocomplete
             multiple
             size="small"
+            disabled={!a.region}
             options={catalog.map((s) => s.id)}
             groupBy={(id) => byId[id]?.article ?? ''}
             getOptionLabel={(id) => byId[id]?.title ?? id}
             value={it.scenarios}
             onChange={(_, v) => setItem(i, { scenarios: v.slice(0, 10) })}
-            renderInput={(params) => <TextField {...params} label="Scenario" placeholder={it.scenarios.length ? '' : 'Choose a scenario'} />}
+            renderInput={(params) => <TextField {...params} label="Scenario" placeholder={!a.region ? 'Choose the region first' : it.scenarios.length ? '' : 'Choose a scenario'} />}
           />
           <TextField select size="small" label="Language" value={it.lang} onChange={(e) => setItem(i, { lang: e.target.value })}>
             {LANGS.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
@@ -106,7 +141,7 @@ function Editor({ initial, catalog, moods, onSaved, onCancel }) {
       <Button startIcon={<AddOutlined />} onClick={() => set({ items: [...a.items, { scenarios: [], lang: 'en', channel: 'chat', mood: 'any' }] })} sx={{ color: c.text, mt: 1 }}>Add a ticket</Button>
       <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end', mt: 2 }}>
         <Button onClick={onCancel} sx={{ color: c.text }}>Cancel</Button>
-        <Button variant="contained" disabled={busy} onClick={save} sx={dark}>Save assessment</Button>
+        <Button variant="contained" disabled={busy || !a.region} onClick={save} sx={dark}>Save assessment</Button>
       </Box>
     </Paper>
   );
@@ -114,14 +149,13 @@ function Editor({ initial, catalog, moods, onSaved, onCancel }) {
 
 export default function AssessmentsPanel() {
   const [rows, setRows] = useState(null);
-  const [catalog, setCatalog] = useState([]);
   const [moods, setMoods] = useState([]);
   const [editing, setEditing] = useState(null);
   const [error, setError] = useState('');
   const load = () => api.get('/api/admin/assessments').then((d) => setRows(d.assessments)).catch((e) => setError(e.message));
   useEffect(() => {
     load();
-    api.get('/api/admin/scenarios').then((d) => { setCatalog(d.scenarios); setMoods(d.moods); }).catch((e) => setError(e.message));
+    api.get('/api/admin/scenarios').then((d) => setMoods(d.moods)).catch((e) => setError(e.message));
   }, []);
   async function remove(a) {
     setError('');
@@ -134,7 +168,7 @@ export default function AssessmentsPanel() {
   }
   return (
     <Box>
-      {editing && <Editor key={editing.id ?? `new-${editing.name}`} initial={editing} catalog={catalog} moods={moods} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {editing && <Editor key={editing.id ?? `new-${editing.name}`} initial={editing} moods={moods} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
       <Paper elevation={0} sx={card}>
         <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2, mb: 2, flexWrap: 'wrap' }}>
           <Box>
@@ -149,7 +183,10 @@ export default function AssessmentsPanel() {
         ) : rows.map((a) => (
           <Box key={a.id} sx={{ display: 'flex', alignItems: 'center', gap: 2, py: 1.25, borderTop: `1px solid ${c.line}`, flexWrap: 'wrap' }}>
             <Box sx={{ flex: 1, minWidth: 220 }}>
-              <Typography sx={{ fontWeight: 600 }}>{a.name}</Typography>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                <Typography sx={{ fontWeight: 600 }}>{a.name}</Typography>
+                <Chip size="small" label={regionLabel(a.region)} sx={{ bgcolor: c.soft, fontWeight: 500 }} />
+              </Box>
               <Typography sx={{ fontSize: 13.5, color: c.label }}>
                 {a.items.length} {a.items.length === 1 ? 'ticket' : 'tickets'} · {a.timeLimitMin ? `${a.timeLimitMin} min` : 'no time limit'} · {a.maxAtOnce} at once · assistant {a.kbAssistant ? 'on' : 'off'} · handovers {a.handover ? 'on' : 'off'} · {a.candidates} {a.candidates === 1 ? 'candidate' : 'candidates'}
               </Typography>

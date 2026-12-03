@@ -15,18 +15,19 @@ import FullscreenOutlined from '@mui/icons-material/FullscreenOutlined';
 import FullscreenExitOutlined from '@mui/icons-material/FullscreenExitOutlined';
 import DescriptionOutlined from '@mui/icons-material/DescriptionOutlined';
 import { c } from '../theme.js';
-import { fmtTime, DecorIcon } from './common.jsx';
+import { fmtTime, DecorIcon, useMarket } from './common.jsx';
 import { api, logActivity } from '../api.js';
 
 const BOLD = /(\bGroup\b|\bgeneral\b|Tabby Bot|helpdesk_service|\bNew\b|\bOpened\b|\bPending\b|\bEscalated\b|\bHold\b|\bResolved\b|\bClosed\b)/;
 
 function SystemLine({ m, agent }) {
+  const { tz } = useMarket();
   const parts = m.text.split(new RegExp(`${BOLD.source}|(${agent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`)).filter(Boolean);
   return (
     <Typography sx={{ textAlign: 'center', color: c.label, fontSize: 13, px: 1, py: 0.5 }}>
       {parts.map((p, i) => (BOLD.test(p) || p === agent ? <Box key={i} component="span" sx={{ color: c.text, fontWeight: 500 }}>{p}</Box> : <span key={i}>{p}</span>))}
       {' at '}
-      {fmtTime(m.ts)}
+      {fmtTime(m.ts, tz)}
     </Typography>
   );
 }
@@ -74,6 +75,7 @@ function MessageText({ m, ticketId }) {
 function Bubble({ m, ticketId }) {
   const mine = m.role === 'agent' || m.role === 'bot';
   const note = m.role === 'note';
+  const { tz } = useMarket();
   const bg = note ? c.note : mine ? c.agentBubble : c.customerBubble;
   return (
     <Box sx={{ display: 'flex', justifyContent: mine || note ? 'flex-end' : 'flex-start', px: 1, py: 0.5 }}>
@@ -95,7 +97,7 @@ function Bubble({ m, ticketId }) {
         <Typography component="div" dir="auto" sx={{ fontSize: 14.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.55 }}>
           <MessageText m={m} ticketId={ticketId} />
         </Typography>
-        <Typography sx={{ color: c.label, fontSize: 12.5, textAlign: 'right', mt: 0.25 }}>{fmtTime(m.ts)}</Typography>
+        <Typography sx={{ color: c.label, fontSize: 12.5, textAlign: 'right', mt: 0.25 }}>{fmtTime(m.ts, tz)}</Typography>
         {note && (
           <Box sx={{ position: 'absolute', right: 0, bottom: 0, width: 0, height: 0, borderStyle: 'solid', borderWidth: '0 0 22px 22px', borderColor: `transparent transparent ${c.noteFold} transparent`, borderBottomRightRadius: 12 }} />
         )}

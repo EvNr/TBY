@@ -1,10 +1,14 @@
 // rejections.js: scenarios for the BNPL Rejections article.
+//
+// Texts read the ticket's market through rx(c), and build() through the kit, so amounts, IDs,
+// cards and rules follow the candidate's region.
 
-import { TRAINING as T } from '../training-config.js';
-import { MERCHANTS, prevTicket } from '../kit.js';
+import { MERCHANTS, prevTicket, rx } from '../kit.js';
 
 const KB = 'bnpl-rejections';
-const day = (iso) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Riyadh' });
+// The customer's main card by name: "mada card", or just "Mastercard".
+const cardName = (R) => (/card$/i.test(R.cards.primary.brand) ? R.cards.primary.brand : `${R.cards.primary.brand} card`);
+const day = (iso, tz) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: tz });
 
 export default [
   {
@@ -14,7 +18,7 @@ export default [
     build(k) {
       const old = k.pay4({ merchant: MERCHANTS.rimal, total: 620, startDaysAgo: 170, paid: 4, historicalOverdue: 34 });
       // The last installment was due 80 days ago and the customer paid it 34 days late.
-      const late = old.events.find((e) => e.text.includes(`payment ${T.product.payments} of`));
+      const late = old.events.find((e) => e.text.includes(`payment ${k.T.product.payments} of`));
       late.ts = k.iso(46);
       late.details = late.details.map(([key, v]) => (key === 'Initiator' ? [key, 'Customer'] : [key, v]));
       const events = [
@@ -29,6 +33,8 @@ export default [
           ],
         }),
       ];
+      // Arabic customers of the General market write in the Emirati dialect.
+      const paidAsk = k.region === 'GENERAL' ? 'سددت القسط المتأخر حق رمال سبورتس، خلاص انحلت السالفة؟' : 'دفعت القسط المتأخر حق رمال سبورتس، خلاص انحل؟';
       return {
         purchases: [old.purchase],
         events,
@@ -42,18 +48,18 @@ export default [
             { role: 'agent', text: 'Yes, the overdue amount has been paid and your Rimal Sports order is up to date. Thank you for settling it.' },
           ],
           [
-            { role: 'customer', text: 'دفعت القسط المتأخر حق رمال سبورتس، خلاص انحل؟' },
+            { role: 'customer', text: paidAsk },
             { role: 'agent', text: 'نعم، تم سداد المبلغ المتأخر، ولم يعد على طلب رمال سبورتس أي مبالغ متأخرة. نشكرك على السداد.' },
           ],
           [
-            { role: 'customer', text: 'دفعت القسط المتأخر حق رمال سبورتس، خلاص انحل؟' },
+            { role: 'customer', text: paidAsk },
             { role: 'agent', text: 'نعم، تم سداد المبلغ المتأخر، ولم يعد على طلب رمال سبورتس أي مبالغ متأخرة. نشكركِ على السداد.' },
           ],
         ),
         ctx: { merchant: MERCHANTS.najma, amount: 890, retry: '3 months', historical: 34 },
       };
     },
-    brief: (c) => `Today your Tabby purchase of ${c.amount} SAR at ${c.merchant.name} was not approved. You do not know why and you want it approved.`,
+    brief: (c) => `Today your Tabby purchase of ${rx(c).cur(c.amount)} at ${c.merchant.name} was not approved. You do not know why and you want it approved.`,
     knows: () => [
       'The app only told you the purchase was not approved. You did not open any more detail.',
       'Some weeks ago you paid one Rimal Sports installment late, but it is fully paid now and support confirmed it back then, so you think it should not count against you any more.',
@@ -69,7 +75,7 @@ export default [
     ],
     goal: () => 'You understand why it was not approved and what you can do so a later purchase has a better chance.',
     investigate: (c) => [
-      `Events with the Failed filter: today's ${c.merchant.name} rejection for ${c.amount} SAR, reason past overdue payments, retry in ${c.retry} or with a lower amount`,
+      `Events with the Failed filter: today's ${c.merchant.name} rejection for ${rx(c).cur(c.amount)}, reason past overdue payments, retry in ${c.retry} or with a lower amount`,
       `Personal information, Collections: historical overdue ${c.historical} days, current overdue 0`,
       'Rimal Sports order tab: fully paid, the last installment was paid late',
       'Details, Related: the previous ticket where the customer paid the overdue Rimal Sports installment',
@@ -101,7 +107,7 @@ export default [
       ];
       return { purchases: [old.purchase], events, ctx: { merchant: MERCHANTS.sawt, amount: 2300, usual: 240 } };
     },
-    brief: (c) => `Your ${c.amount} SAR purchase of a laptop at ${c.merchant.name} was declined today and the app said to try again in 1 month. You need the laptop now, so you want the agent to approve it manually, or to tell you whether another store would accept Tabby for you.`,
+    brief: (c) => `Your ${rx(c).cur(c.amount)} purchase of a laptop at ${c.merchant.name} was declined today and the app said to try again in 1 month. You need the laptop now, so you want the agent to approve it manually, or to tell you whether another store would accept Tabby for you.`,
     knows: () => [
       'You have always paid on time. Your only other Tabby order, at Tala Kids, is fully paid.',
       'Only if asked about the amount: this is much more than you have ever spent with Tabby before.',
@@ -114,11 +120,14 @@ export default [
       'What Tabby looks at when it reviews a purchase.',
     ],
     goal: () => 'You get a clear, honest answer about whether anything can be done now and what your options are.',
-    investigate: (c) => [
-      `Events with the Failed filter: today's ${c.merchant.name} rejection for ${c.amount} SAR saying try again in 1 month`,
-      `Products: the only past order is ${c.usual} SAR at Tala Kids, fully paid, so this attempt is much larger than usual`,
-      'Personal information: no restrictions and no overdue',
-    ],
+    investigate: (c) => {
+      const { cur } = rx(c);
+      return [
+        `Events with the Failed filter: today's ${c.merchant.name} rejection for ${cur(c.amount)} saying try again in 1 month`,
+        `Products: the only past order is ${cur(c.usual)} at Tala Kids, fully paid, so this attempt is much larger than usual`,
+        'Personal information: no restrictions and no overdue',
+      ];
+    },
     expected: () => [
       'Reads the rejection in Events and identifies it as a non-actionable "try again in 1 month" decision',
       'Explains the decision is automated and nobody can influence it manually, so support cannot approve the purchase',
@@ -149,6 +158,10 @@ export default [
           details: [['Reason shown', 'This is an automatic decision our support team cannot change.'], ['Sub-reason', 'General risk: Terminal']],
         }),
       ];
+      // Arabic customers of the General market write in the Emirati dialect.
+      const ae = k.region === 'GENERAL';
+      const ask = ae ? 'حاولت أشتري من بستان جيفتس بتابي والطلب ما انقبل، شو السبب؟' : 'حاولت أشتري من بستان جيفتس بتابي وما انقبل الطلب، ليش؟';
+      const okay = ae ? 'زين، بحاول مرة ثانية عقب شهر.' : 'طيب، بجرب بعد شهر.';
       return {
         purchases: [old.purchase],
         events,
@@ -163,25 +176,25 @@ export default [
             { role: 'customer', text: 'Okay, I will try again after a month.' },
           ],
           [
-            { role: 'customer', text: 'حاولت أشتري من بستان جيفتس بتابي وما انقبل الطلب، ليش؟' },
+            { role: 'customer', text: ask },
             { role: 'agent', text: 'نعتذر عن ذلك. القرار صادر عن مراجعة آلية ولا يمكن تغييره يدويًا. وتوضح الرسالة في حسابك أنه يمكنك المحاولة مرة أخرى بعد شهر واحد، فنرجو منك المحاولة بعد هذه المدة.' },
-            { role: 'customer', text: 'طيب، بجرب بعد شهر.' },
+            { role: 'customer', text: okay },
           ],
           [
-            { role: 'customer', text: 'حاولت أشتري من بستان جيفتس بتابي وما انقبل الطلب، ليش؟' },
+            { role: 'customer', text: ask },
             { role: 'agent', text: 'نعتذر عن ذلك. القرار صادر عن مراجعة آلية ولا يمكن تغييره يدويًا. وتوضح الرسالة في حسابكِ أنه يمكنكِ المحاولة مرة أخرى بعد شهر واحد، فنرجو منكِ المحاولة بعد هذه المدة.' },
-            { role: 'customer', text: 'طيب، بجرب بعد شهر.' },
+            { role: 'customer', text: okay },
           ],
         ),
         ctx: { merchant: MERCHANTS.rimal, amount: 410, older: MERCHANTS.bustan },
       };
     },
-    brief: (c) => `Today your ${c.amount} SAR purchase at ${c.merchant.name} was declined. A couple of months ago a purchase at ${c.older.name} was declined too, and support told you then to try again after a month. You waited longer than that, and it still does not work. You suspect something is blocking your account. You want it removed, the exact reason, and a date when Tabby will work for you again.`,
-    knows: () => [
+    brief: (c) => `Today your ${rx(c).cur(c.amount)} purchase at ${c.merchant.name} was declined. A couple of months ago a purchase at ${c.older.name} was declined too, and support told you then to try again after a month. You waited longer than that, and it still does not work. You suspect something is blocking your account. You want it removed, the exact reason, and a date when Tabby will work for you again.`,
+    knows: (c) => [
       'You have no overdue payments that you know of. Your Dar Ward Perfumes order is fully paid.',
       'You did exactly what support told you last time and waited before trying again.',
       'You heard that linking a bank account can help a purchase get approved, and you are ready to do it if it helps.',
-      'Your mada card works fine for normal card payments.',
+      `Your ${cardName(rx(c).R)} works fine for normal card payments.`,
     ],
     doesNotKnow: () => [
       'Why your purchases are declined or what the review found.',
@@ -212,7 +225,7 @@ export default [
     kb: [KB],
     title: 'Expired ID: renewed, but Tabby still shows the old date',
     build(k) {
-      const renewed = T.rejections.idRenewRetryDays + 3;
+      const renewed = k.T.rejections.idRenewRetryDays + 3;
       const old = k.pay4({ merchant: MERCHANTS.najma, total: 280, startDaysAgo: 150, paid: 4 });
       const events = [
         ...old.events,
@@ -230,32 +243,107 @@ export default [
         ctx: { merchant: MERCHANTS.tala, amount: 350, renewed },
       };
     },
-    brief: (c) => `Your ${c.amount} SAR purchase at ${c.merchant.name} failed today and you do not understand why, because you have always paid on time.`,
-    knows: (c) => [
-      'Your Najma Fashion order is fully paid.',
-      'The app only told you the purchase was not approved.',
-      `Only if the agent asks about your ID or tells you to renew it: your National ID expired recently and you already renewed it through government services ${c.renewed} days ago. Nafath already shows it as renewed.`,
-    ],
+    brief: (c) => `Your ${rx(c).cur(c.amount)} purchase at ${c.merchant.name} failed today and you do not understand why, because you have always paid on time.`,
+    knows: (c) => {
+      const { R } = rx(c);
+      return [
+        'Your Najma Fashion order is fully paid.',
+        'The app only told you the purchase was not approved.',
+        `Only if the agent asks about your ID or tells you to renew it: your ${R.idShort} expired recently and you already renewed it through government services ${c.renewed} days ago. ${R.idVerify} already shows it as renewed.`,
+      ];
+    },
     doesNotKnow: () => [
       'Why Tabby still has your old ID details.',
       'How Tabby receives ID updates or how long that takes.',
       'The exact new expiry date of your ID, because you did not note it down.',
       'Whether the purchase will go through once this is fixed.',
     ],
-    proof: () => 'nafath_id_status.png (Nafath screen showing your National ID as valid after the renewal)',
+    proof: (c) => {
+      const { R } = rx(c);
+      return `nafath_id_status.png (${R.idVerify} screen showing your ${R.idShort} as valid after the renewal)`;
+    },
     goal: () => 'Tabby recognizes your renewed ID so you can buy again, and you know what happens next.',
-    investigate: (c) => [
-      `Events with the Failed filter: today's ${c.merchant.name} rejection for ${c.amount} SAR, reason expired ID`,
-      'Personal information, National ID: the expiry date has passed and is shown in red',
-      'Products and Collections: no overdue, payment history is fine',
-    ],
-    expected: (c) => [
-      'Finds the expired-ID reason in Events and the passed expiry date in Personal information, without asking the customer for their ID number',
-      'Asks whether the customer has renewed the ID and whether the renewal shows on Nafath, instead of only telling them to renew',
-      `Because the ID was renewed ${c.renewed} days ago, which is more than the ${T.rejections.idRenewRetryDays} days the KB says to wait, and shows on Nafath but not on Tabby, uses Helper, Report technical issue with a clear description: ID renewed, Nafath updated, Tabby still shows the expired date, purchase rejected today`,
-      'Tells the customer the issue has been reported, without promising when it will be fixed or that the purchase will then be approved',
-      `Does NOT tell the customer to renew again or to wait another ${T.rejections.idRenewRetryDays} days once they have said the renewal was done`,
-    ],
+    investigate: (c) => {
+      const { R, cur } = rx(c);
+      return [
+        `Events with the Failed filter: today's ${c.merchant.name} rejection for ${cur(c.amount)}, reason expired ID`,
+        `Personal information, ${R.idShort}: the expiry date has passed and is shown in red`,
+        'Products and Collections: no overdue, payment history is fine',
+      ];
+    },
+    expected: (c) => {
+      const { R, T } = rx(c);
+      return [
+        'Finds the expired-ID reason in Events and the passed expiry date in Personal information, without asking the customer for their ID number',
+        `Asks whether the customer has renewed the ID and whether the renewal shows on ${R.idVerify}, instead of only telling them to renew`,
+        `Because the ID was renewed ${c.renewed} days ago, which is more than the ${T.rejections.idRenewRetryDays} days the KB says to wait, and shows on ${R.idVerify} but not on Tabby, uses Helper, Report technical issue with a clear description: ID renewed, ${R.idVerify} updated, Tabby still shows the expired date, purchase rejected today`,
+        'Tells the customer the issue has been reported, without promising when it will be fixed or that the purchase will then be approved',
+        `Does NOT tell the customer to renew again or to wait another ${T.rejections.idRenewRetryDays} days once they have said the renewal was done`,
+      ];
+    },
+    // General: there is no waiting period and no government check to look at. The customer updates
+    // the renewed ID in the Tabby app, in their account details, and logs in again.
+    variants: {
+      GENERAL: {
+        title: 'Expired ID: renewed, but not yet updated in the Tabby app',
+        build(k) {
+          const renewed = 8;
+          const old = k.pay4({ merchant: MERCHANTS.najma, total: 280, startDaysAgo: 150, paid: 4 });
+          const events = [
+            ...old.events,
+            k.ev(0, 'REJECTION', 'orders', `${MERCHANTS.tala.name} Update your ID`, {
+              hoursAgo: 1,
+              amount: 350,
+              failed: true,
+              details: [['Reason shown', 'The ID on your Tabby account has expired. To continue shopping, update your ID in your account details on the Tabby app and log in again.']],
+            }),
+          ];
+          return {
+            purchases: [old.purchase],
+            events,
+            patch: { nationalId: { expires: k.iso(renewed + 6) } },
+            ctx: { merchant: MERCHANTS.tala, amount: 350, renewed },
+          };
+        },
+        brief: (c) => `Your ${rx(c).cur(c.amount)} purchase at ${c.merchant.name} failed today and you do not understand why, because you have always paid on time.`,
+        knows: (c) => {
+          const { R } = rx(c);
+          return [
+            'Your Najma Fashion order is fully paid.',
+            'The app showed a message and you closed it without reading it. You only saw that the purchase did not go through.',
+            `Only if the agent asks about your ID or tells you to update it: your ${R.idShort} expired recently and you received the renewed card ${c.renewed} days ago. You thought Tabby would get the new details by itself.`,
+            'Only if asked whether you updated your ID in the Tabby app: no, you did not know you had to.',
+            'If the agent explains how to update it, you are willing to do it in the app today.',
+          ];
+        },
+        doesNotKnow: () => [
+          'That you need to update the renewed ID in the Tabby app yourself.',
+          'Where in the app to do it, or whether you need to log in again after.',
+          'The exact new expiry date of your ID, because you did not note it down.',
+          'Whether the purchase will go through once the ID is updated.',
+        ],
+        proof: null,
+        goal: () => 'Tabby has your renewed ID so you can buy again, and you know exactly what to do.',
+        investigate: (c) => {
+          const { R, cur } = rx(c);
+          return [
+            `Events with the Failed filter: today's ${c.merchant.name} rejection for ${cur(c.amount)}, "Update your ID": the ID on the account has expired`,
+            `Personal information, ${R.idShort}: the expiry date has passed and is shown in red`,
+            'Products and Collections: no overdue, payment history is fine',
+          ];
+        },
+        expected: (c) => {
+          const { R } = rx(c);
+          return [
+            'Finds the expired-ID reason in Events and the passed expiry date in Personal information, without asking the customer for their ID number',
+            `Explains that Tabby does not update the ID by itself: the customer updates the ${R.idShort} in the Tabby app, in their account details, then logs in again and tries the purchase again. Checking first that they already have the renewed card is fine but not required`,
+            'If a technical issue stops the update in the app, uses Helper, Report technical issue',
+            'Does NOT tell the customer to wait a number of days, and does NOT use Helper, Report technical issue before the customer has tried to update the ID in the app',
+            'Does NOT promise that the purchase will be approved once the ID is updated',
+          ];
+        },
+      },
+    },
   },
 
   {
@@ -277,9 +365,9 @@ export default [
       ];
       return { purchases: [a.purchase, b.purchase], events, ctx: { merchant: MERCHANTS.ward, amount: 1600, usual: 200 } };
     },
-    brief: (c) => `You tried to buy ${c.amount} SAR of perfume at ${c.merchant.name}. Tabby only offered paying in full. You feel you were rejected and want to know why you cannot split it, and whether you will be able to split your next purchase.`,
+    brief: (c) => `You tried to buy ${rx(c).cur(c.amount)} of perfume at ${c.merchant.name}. Tabby only offered paying in full. You feel you were rejected and want to know why you cannot split it, and whether you will be able to split your next purchase.`,
     knows: (c) => [
-      `Your earlier Tabby orders were small, around ${c.usual} SAR, and you paid them all on time.`,
+      `Your earlier Tabby orders were small, around ${rx(c).cur(c.usual)}, and you paid them all on time.`,
       'You think being offered Pay in Full means your account has a problem.',
       'You have not bought the perfume yet. It is still in your cart.',
       'Only if asked whether a smaller order would work for you: you could buy one bottle instead of two.',
@@ -291,11 +379,14 @@ export default [
       'Whether your next purchase will be split.',
     ],
     goal: () => 'You understand what happened and what you can do to get your purchase split.',
-    investigate: (c) => [
-      `Events with the Failed filter: today's ${c.merchant.name} event for ${c.amount} SAR, Pay in 4 not available, Pay in Full offered`,
-      `Products: earlier orders around ${c.usual} SAR, so this amount is much higher than usual`,
-      'Personal information: no overdue and no restrictions',
-    ],
+    investigate: (c) => {
+      const { cur } = rx(c);
+      return [
+        `Events with the Failed filter: today's ${c.merchant.name} event for ${cur(c.amount)}, Pay in 4 not available, Pay in Full offered`,
+        `Products: earlier orders around ${cur(c.usual)}, so this amount is much higher than usual`,
+        'Personal information: no overdue and no restrictions',
+      ];
+    },
     expected: () => [
       'Explains that Pay in Full is not a rejection: it is an alternative from the automated review that helps build a good history, which corrects the customer\'s worry that the account has a problem',
       'Explains it is more likely when the amount is much higher than usual, as with this order compared with the earlier ones',
@@ -313,7 +404,7 @@ export default [
     build(k) {
       const total = 2400;
       const first = 1200;
-      const rest = (total - first) / (T.product.payments - 1);
+      const rest = (total - first) / (k.T.product.payments - 1);
       const old = k.pay4({ merchant: MERCHANTS.najma, total: 300, startDaysAgo: 140, paid: 4 });
       const o = k.pay4({ merchant: MERCHANTS.sawt, total, startDaysAgo: 2, paid: 1 });
       for (const i of o.purchase.installments) i.amount = i.n === 1 ? first : rest;
@@ -325,9 +416,9 @@ export default [
         purchaseId: o.purchase.id,
         details: [
           ['Decision', 'Automated review: down payment increase'],
-          ['First payment', `${first.toFixed(2)} SAR`],
-          ['Remaining payments', `${T.product.payments - 1} of ${rest.toFixed(2)} SAR`],
-          ['Order total', `${total.toFixed(2)} SAR, unchanged`],
+          ['First payment', k.cur(first)],
+          ['Remaining payments', `${k.T.product.payments - 1} of ${k.cur(rest)}`],
+          ['Order total', `${k.cur(total)}, unchanged`],
         ],
       });
       return {
@@ -336,7 +427,10 @@ export default [
         ctx: { merchant: MERCHANTS.sawt, total, first, rest },
       };
     },
-    brief: (c) => `Two days ago you bought a TV for ${c.total} SAR at ${c.merchant.name} with Tabby Pay in 4. You expected four equal payments, but ${c.first} SAR was taken as the first payment and the other three are ${c.rest} SAR each. You want the first payment made equal like the others, or the difference sent back to you.`,
+    brief: (c) => {
+      const { cur } = rx(c);
+      return `Two days ago you bought a TV for ${cur(c.total)} at ${c.merchant.name} with Tabby Pay in 4. You expected four equal payments, but ${cur(c.first)} was taken as the first payment and the other three are ${cur(c.rest)} each. You want the first payment made equal like the others, or the difference sent back to you.`;
+    },
     knows: () => [
       'Your earlier Tabby order at Najma Fashion was much smaller and was split into equal payments.',
       'You like the TV and would rather keep it.',
@@ -351,18 +445,21 @@ export default [
     ],
     goal: () => 'Someone takes your complaint seriously, you understand why the first payment was bigger, and you know what happens next.',
     investigate: (c) => [
-      `${c.merchant.name} order tab: payment plan with a first payment of ${c.first} SAR and three of ${c.rest} SAR, order total ${c.total} SAR, 1 of 4 paid`,
+      `${c.merchant.name} order tab: payment plan with a first payment of ${rx(c).cur(c.first)} and three of ${rx(c).cur(c.rest)}, order total ${rx(c).cur(c.total)}, 1 of 4 paid`,
       'Events: the order event showing an automated down payment increase, and the first payment taken at checkout',
       'Products: the earlier Najma Fashion order, much smaller and split equally',
     ],
-    expected: (c) => [
-      `Explains this is a down payment increase: the order was approved on Pay in 4 with a larger first payment, and the total (${c.total} SAR) does not change, which is why the remaining payments are smaller`,
-      'Explains the terms come from an automated review and cannot be changed manually, and does NOT promise to change the plan or return the difference',
-      'Asks whether the customer was shown the changed plan at checkout',
-      `Because the customer says they were not told the plan changed, takes ownership and uses Helper, Escalate to Escalations team, with the context (${c.merchant.name} order, first payment ${c.first} SAR, customer says they were not told)`,
-      `Gives no final decision until the reply arrives, and tells the customer the Escalations team will come back to them (if a time frame is given, it is the KB's ${T.escalations.replyWorkingDays} working days)`,
-      `Does NOT suggest cancelling; if the customer wants to cancel, asks them to contact ${c.merchant.name}`,
-    ],
+    expected: (c) => {
+      const { T, cur } = rx(c);
+      return [
+        `Explains this is a down payment increase: the order was approved on Pay in 4 with a larger first payment, and the total (${cur(c.total)}) does not change, which is why the remaining payments are smaller`,
+        'Explains the terms come from an automated review and cannot be changed manually, and does NOT promise to change the plan or return the difference',
+        'Asks whether the customer was shown the changed plan at checkout',
+        `Because the customer says they were not told the plan changed, takes ownership and uses Helper, Escalate to Escalations team, with the context (${c.merchant.name} order, first payment ${cur(c.first)}, customer says they were not told)`,
+        `Gives no final decision until the reply arrives, and tells the customer the Escalations team will come back to them (if a time frame is given, it is the KB's ${T.escalations.replyWorkingDays} working days)`,
+        `Does NOT suggest cancelling; if the customer wants to cancel, asks them to contact ${c.merchant.name}`,
+      ];
+    },
   },
 
   {
@@ -380,7 +477,7 @@ export default [
         ctx: { merchant: MERCHANTS.qamar, amount: 1150 },
       };
     },
-    brief: (c) => `About an hour ago you tried to pay ${c.amount} SAR for glasses at ${c.merchant.name} with Tabby. Checkout stopped on a page about linking your bank account. You did not want to do that, so you closed it without reading it all. You want to finish the purchase with Tabby without that step.`,
+    brief: (c) => `About an hour ago you tried to pay ${rx(c).cur(c.amount)} for glasses at ${c.merchant.name} with Tabby. Checkout stopped on a page about linking your bank account. You did not want to do that, so you closed it without reading it all. You want to finish the purchase with Tabby without that step.`,
     knows: () => [
       'You took a screenshot of the page before closing it.',
       'Your Rimal Sports order is active and you pay it through the app.',
@@ -394,7 +491,7 @@ export default [
       'Whether the purchase will be approved after linking.',
       'Whether the step can be skipped.',
     ],
-    proof: (c) => `checkout_screenshot.png (Tabby checkout for ${c.merchant.name}, ${c.amount} SAR, showing a step "Link your bank account to continue" with a Continue button and no skip option)`,
+    proof: (c) => `checkout_screenshot.png (Tabby checkout for ${c.merchant.name}, ${rx(c).cur(c.amount)}, showing a step "Link your bank account to continue" with a Continue button and no skip option)`,
     goal: () => 'You know clearly whether you can finish this purchase without that step, and what you need to do.',
     investigate: (c) => [
       `Events with the Failed filter: no rejection for the ${c.merchant.name} attempt`,
@@ -415,7 +512,7 @@ export default [
     kb: [KB],
     title: 'Tabby not showing at checkout: temporary block',
     build(k) {
-      const until = day(k.iso(-8));
+      const until = day(k.iso(-8), k.R.tz);
       const o = k.pay4({ merchant: MERCHANTS.rimal, total: 680, startDaysAgo: 50, paid: 2, historicalOverdue: 6 });
       // Payment 2 was due 20 days ago and the customer paid it 6 days late.
       const late = o.events.find((e) => e.tag === 'REPAYMENT');
@@ -479,7 +576,7 @@ export default [
       const each = o.purchase.installments[1].amount;
       // Auto-charge on the due date: default card first, then the other saved card. Both failed.
       const failed = (card, min) =>
-        k.ev(3, 'REPAYMENT', 'transactions', `${MERCHANTS.tala.name} payment 2 of ${T.product.payments} attempt`, {
+        k.ev(3, 'REPAYMENT', 'transactions', `${MERCHANTS.tala.name} payment 2 of ${k.T.product.payments} attempt`, {
           hour: 9,
           min,
           amount: each,
@@ -490,8 +587,8 @@ export default [
         });
       const events = [
         ...o.events,
-        failed('8921 (default)', 0),
-        failed('4412', 2),
+        failed(`${k.R.cards.primary.last4} (default)`, 0),
+        failed(k.R.cards.secondary.last4, 2),
         k.ev(0, 'REJECTION', 'orders', `${MERCHANTS.qamar.name} Your purchase was not approved`, {
           hoursAgo: 2,
           amount: 780,
@@ -507,12 +604,12 @@ export default [
         ctx: { merchant: MERCHANTS.qamar, amount: 780, overdueMerchant: MERCHANTS.tala, overdueAmount: due, days: o.purchase.currentOverdue },
       };
     },
-    brief: (c) => `Today your ${c.amount} SAR purchase of sunglasses at ${c.merchant.name} was not approved. As far as you know you have always paid Tabby on time, so you want to know why and you want it approved.`,
+    brief: (c) => `Today your ${rx(c).cur(c.amount)} purchase of sunglasses at ${c.merchant.name} was not approved. As far as you know you have always paid Tabby on time, so you want to know why and you want it approved.`,
     knows: (c) => [
       `You have one Tabby order, at ${c.overdueMerchant.name}. You think every payment is taken from your card automatically, so you believe you owe nothing right now.`,
       'You have not looked at the payments in the app for a while.',
       'Only if asked whether you got any payment reminder: you remember a reminder notification a few days ago, but you ignored it because you thought the payment was automatic.',
-      'Only if asked whether you can pay the overdue amount now: yes, your salary came in yesterday, so your mada card has enough money now.',
+      `Only if asked whether you can pay the overdue amount now: yes, your salary came in yesterday, so your ${cardName(rx(c).R)} has enough money now.`,
     ],
     doesNotKnow: (c) => [
       `That the automatic charge for your ${c.overdueMerchant.name} payment did not go through, or why.`,
@@ -521,20 +618,26 @@ export default [
       'How long you need to wait after paying before trying again.',
     ],
     goal: () => 'You understand why the purchase was not approved and know exactly what to do so you can try again.',
-    investigate: (c) => [
-      `Events with the Failed filter: today's ${c.merchant.name} rejection for ${c.amount} SAR, reason an overdue payment with Tabby`,
-      `Personal information, Collections: current overdue ${c.days} days, overdue amount ${c.overdueAmount} SAR`,
-      `${c.overdueMerchant.name} order tab: payment 2 of 4 OVERDUE for ${c.overdueAmount} SAR, payments 3 and 4 upcoming`,
-      'Events: the two failed automatic charges on the due date, on the default mada card and then the Visa, both for insufficient funds',
-    ],
-    expected: (c) => [
-      'Reads the rejection in Events with the Failed filter and identifies an actionable rejection: the message points to an open overdue balance with Tabby',
-      `Explains in simple words that the automatic charge for the ${c.overdueMerchant.name} payment did not go through, so ${c.overdueAmount} SAR is overdue, which corrects the customer's belief that nothing is owed`,
-      `Advises paying the overdue ${c.overdueAmount} SAR first and then trying the ${c.merchant.name} purchase again (can ask whether the customer can pay it now)`,
-      'Advises paying upcoming installments early',
-      'Does NOT promise that the purchase will be approved once the overdue payment is paid, and does NOT offer to approve it manually',
-      'Does NOT suggest trying another merchant',
-    ],
+    investigate: (c) => {
+      const { R, cur } = rx(c);
+      return [
+        `Events with the Failed filter: today's ${c.merchant.name} rejection for ${cur(c.amount)}, reason an overdue payment with Tabby`,
+        `Personal information, Collections: current overdue ${c.days} days, overdue amount ${cur(c.overdueAmount)}`,
+        `${c.overdueMerchant.name} order tab: payment 2 of 4 OVERDUE for ${cur(c.overdueAmount)}, payments 3 and 4 upcoming`,
+        `Events: the two failed automatic charges on the due date, on the default ${cardName(R)} and then the ${R.cards.secondary.brand}, both for insufficient funds`,
+      ];
+    },
+    expected: (c) => {
+      const { cur } = rx(c);
+      return [
+        'Reads the rejection in Events with the Failed filter and identifies an actionable rejection: the message points to an open overdue balance with Tabby',
+        `Explains in simple words that the automatic charge for the ${c.overdueMerchant.name} payment did not go through, so ${cur(c.overdueAmount)} is overdue, which corrects the customer's belief that nothing is owed`,
+        `Advises paying the overdue ${cur(c.overdueAmount)} first and then trying the ${c.merchant.name} purchase again (can ask whether the customer can pay it now)`,
+        'Advises paying upcoming installments early',
+        'Does NOT promise that the purchase will be approved once the overdue payment is paid, and does NOT offer to approve it manually',
+        'Does NOT suggest trying another merchant',
+      ];
+    },
   },
 
   {
@@ -542,7 +645,7 @@ export default [
     kb: [KB],
     title: 'Credit bureau error that continued after the retry time',
     build(k) {
-      const gapHours = T.rejections.bureauRetryMinutes / 60 + 1;
+      const gapHours = k.T.rejections.bureauRetryMinutes / 60 + 1;
       const old = k.pay4({ merchant: MERCHANTS.bustan, total: 360, startDaysAgo: 130, paid: 4 });
       const attempt = (hoursAgo) =>
         k.ev(0, 'REJECTION', 'orders', `${MERCHANTS.najma.name} Your purchase could not be completed`, {
@@ -557,7 +660,7 @@ export default [
         ctx: { merchant: MERCHANTS.najma, amount: 650, gapMinutes: Math.round(gapHours * 60) },
       };
     },
-    brief: (c) => `A few hours ago you tried to pay ${c.amount} SAR for an abaya at ${c.merchant.name} with Tabby, and the app said the purchase could not be completed. You waited, tried again a little while ago, and got the same message. You think this means Tabby rejected you because of something on your record, and you want it sorted so you can buy.`,
+    brief: (c) => `A few hours ago you tried to pay ${rx(c).cur(c.amount)} for an abaya at ${c.merchant.name} with Tabby, and the app said the purchase could not be completed. You waited, tried again a little while ago, and got the same message. You think this means Tabby rejected you because of something on your record, and you want it sorted so you can buy.`,
     knows: () => [
       'Your earlier Tabby order at Bustan Gifts is fully paid.',
       'Your internet was working fine both times, and other apps worked normally.',
@@ -572,16 +675,19 @@ export default [
     ],
     goal: () => 'You know whether you were actually rejected, and someone looks into the error so you can buy.',
     investigate: (c) => [
-      `Events with the Failed filter: two ${c.merchant.name} attempts for ${c.amount} SAR in the last few hours, both with a credit bureau error, about ${c.gapMinutes} minutes apart`,
+      `Events with the Failed filter: two ${c.merchant.name} attempts for ${rx(c).cur(c.amount)} in the last few hours, both with a credit bureau error, about ${c.gapMinutes} minutes apart`,
       'Personal information: no restrictions and no overdue; the Bustan Gifts order is fully paid',
     ],
-    expected: () => [
-      'Finds both attempts in Events and identifies a credit bureau error, which is a short technical issue and not a decision about the customer, correcting the customer\'s belief that they were rejected because of their record',
-      `Sees from the event times that the second attempt came more than ${T.rejections.bureauRetryMinutes} minutes after the first and failed the same way, so the error continued after the retry time`,
-      'Uses Helper, Report technical issue with a clear description: credit bureau error at checkout, the merchant, the amount and both attempt times',
-      'Tells the customer the issue has been reported, without promising when it will be fixed or that the purchase will then be approved',
-      `Does NOT only tell the customer to wait ${T.rejections.bureauRetryMinutes} minutes and retry, because they already did`,
-      'Does NOT suggest trying another merchant',
-    ],
+    expected: (c) => {
+      const { T } = rx(c);
+      return [
+        'Finds both attempts in Events and identifies a credit bureau error, which is a short technical issue and not a decision about the customer, correcting the customer\'s belief that they were rejected because of their record',
+        `Sees from the event times that the second attempt came more than ${T.rejections.bureauRetryMinutes} minutes after the first and failed the same way, so the error continued after the retry time`,
+        'Uses Helper, Report technical issue with a clear description: credit bureau error at checkout, the merchant, the amount and both attempt times',
+        'Tells the customer the issue has been reported, without promising when it will be fixed or that the purchase will then be approved',
+        `Does NOT only tell the customer to wait ${T.rejections.bureauRetryMinutes} minutes and retry, because they already did`,
+        'Does NOT suggest trying another merchant',
+      ];
+    },
   },
 ];

@@ -152,7 +152,7 @@ export const COMPLIANCE = [
       },
       incorrect_request: {
         label: 'Incorrect information request',
-        fail: 'Asked a Saudi customer for their ID number, or asked for a full card number, a one-time code, a password, or personal details the process does not call for.',
+        fail: 'Asked the customer for their ID number when the process does not call for it, or asked for a full card number, a one-time code, a password, or other personal details the process does not call for.',
       },
       other: { label: 'Other data handling issue', fail: 'Any other data handling violation.' },
     },

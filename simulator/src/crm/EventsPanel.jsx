@@ -17,7 +17,7 @@ import ExpandMore from '@mui/icons-material/ExpandMore';
 import FileDownloadOutlined from '@mui/icons-material/FileDownloadOutlined';
 import NorthEast from '@mui/icons-material/NorthEast';
 import { c } from '../theme.js';
-import { Amount, TagChip, StatusChip, fmtEventTime, fmtDate, fmtDmy, fmtTime, NotInTraining } from './common.jsx';
+import { Amount, TagChip, StatusChip, fmtEventTime, fmtDate, fmtDmy, fmtTime, NotInTraining, startOfToday, useMarket } from './common.jsx';
 import { logActivity } from '../api.js';
 
 const PRESETS = [
@@ -39,14 +39,10 @@ const CATEGORIES = [
 ];
 const DEFAULTS = { transactions: true, orders: true, incidents: true, notifications: false, session: true, personal: true, collection: true };
 
-// Earliest timestamp a period shows. Today starts at local midnight.
-function cutoffFor(preset) {
+// Earliest timestamp a period shows. Today starts at midnight in the ticket's time zone.
+function cutoffFor(preset, tz) {
   if (preset === 'ALL') return 0;
-  if (preset === 'TODAY') {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-  }
+  if (preset === 'TODAY') return startOfToday(tz);
   return Date.now() - PRESETS.find(([k]) => k === preset)[2] * 86400000;
 }
 
@@ -69,6 +65,7 @@ function JumpLink({ label, onClick }) {
 
 function EventRow({ ev, ticketId, onOpenOrder, onOpenProfile }) {
   const [open, setOpen] = useState(false);
+  const { tz } = useMarket();
   const hasDetails = ev.details?.length > 0;
   return (
     <Box
@@ -79,7 +76,7 @@ function EventRow({ ev, ticketId, onOpenOrder, onOpenProfile }) {
       }}
       sx={{ display: 'grid', gridTemplateColumns: '72px minmax(0, 1fr) auto 20px', gap: 1, alignItems: 'start', py: 1.1, px: 0.75, borderRadius: 2, cursor: hasDetails ? 'pointer' : 'default', '&:hover': hasDetails ? { bgcolor: c.soft } : {} }}
     >
-      <Typography sx={{ color: c.label, fontSize: 13.5, pt: '22px', textAlign: 'right' }}>{fmtEventTime(ev.ts)}</Typography>
+      <Typography sx={{ color: c.label, fontSize: 13.5, pt: '22px', textAlign: 'right' }}>{fmtEventTime(ev.ts, tz)}</Typography>
       <Box sx={{ minWidth: 0 }}>
         <TagChip label={ev.tag} />
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center', mt: 0.4 }}>
@@ -235,6 +232,7 @@ export default function EventsPanel({ ticket, purchaseId, only, alwaysFilters, o
   const docked = Boolean(alwaysFilters) && dockable;
   const [showFilters, setShowFilters] = useState(false);
   const filtersVisible = docked || showFilters;
+  const { tz } = useMarket();
 
   const set = (patch) => {
     if (patch.outcome || patch.preset || patch.categories) {
@@ -248,7 +246,7 @@ export default function EventsPanel({ ticket, purchaseId, only, alwaysFilters, o
   };
 
   const inScope = (e) => (!purchaseId || e.purchaseId === purchaseId) && (!only || e.category === only);
-  const cutoff = cutoffFor(f.preset);
+  const cutoff = cutoffFor(f.preset, tz);
 
   const events = useMemo(() => {
     const q = f.q.trim().toLowerCase();
@@ -266,23 +264,24 @@ export default function EventsPanel({ ticket, purchaseId, only, alwaysFilters, o
 
   const groups = useMemo(() => {
     const out = [];
+    const todayIs = fmtDmy(new Date().toISOString(), tz);
     for (const e of events) {
-      const today = new Date(e.ts).toDateString() === new Date().toDateString();
-      const label = today ? 'TODAY' : fmtDate(e.ts).toUpperCase();
+      const today = fmtDmy(e.ts, tz) === todayIs;
+      const label = today ? 'TODAY' : fmtDate(e.ts, tz).toUpperCase();
       if (!out.length || out[out.length - 1].label !== label) out.push({ label, items: [] });
       out[out.length - 1].items.push(e);
     }
     return out;
-  }, [events]);
+  }, [events, tz]);
 
   const earlierHidden = f.preset !== 'ALL' && ticket.account.events.some((e) => inScope(e) && Date.parse(e.ts) < cutoff);
   const rangeStart = f.preset === 'ALL' ? ticket.account.customer.registeredAt : new Date(cutoff).toISOString();
-  const range = `${fmtDmy(rangeStart)} — ${fmtDmy(new Date().toISOString())}`;
+  const range = `${fmtDmy(rangeStart, tz)} — ${fmtDmy(new Date().toISOString(), tz)}`;
 
   return (
     <Box sx={{ display: 'flex', gap: 2, height: '100%', minHeight: 0, position: 'relative' }}>
       <Box sx={{ flex: 1, minWidth: 0, overflowY: 'auto', pr: 0.5, pb: docked ? 0 : 7 }}>
-        <Typography sx={{ color: c.label, fontSize: 13, textAlign: 'right' }}>Last updated at {fmtTime(ticket.updatedAt)}</Typography>
+        <Typography sx={{ color: c.label, fontSize: 13, textAlign: 'right' }}>Last updated at {fmtTime(ticket.updatedAt, tz)}</Typography>
         {groups.length === 0 ? (
           <Box sx={{ height: 'calc(100% - 20px)', display: 'grid', placeItems: 'center', textAlign: 'center', p: 2 }}>
             <Box>

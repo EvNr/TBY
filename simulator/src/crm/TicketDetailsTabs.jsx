@@ -15,7 +15,7 @@ import GroupsOutlined from '@mui/icons-material/GroupsOutlined';
 import HistoryToggleOffOutlined from '@mui/icons-material/HistoryToggleOffOutlined';
 import AddOutlined from '@mui/icons-material/AddOutlined';
 import { c } from '../theme.js';
-import { Amount, Dash, GrayChip, Kv, MerchantLogo, NotInTraining, Section, fmtDate, fmtDmyTime, splitSx, splitLeftSx } from './common.jsx';
+import { Amount, Dash, GrayChip, Kv, MerchantLogo, NotInTraining, Section, fmtDate, fmtDmyTime, splitSx, splitLeftSx, useMarket } from './common.jsx';
 import { logActivity } from '../api.js';
 
 export const PIPELINE = [
@@ -55,6 +55,7 @@ export function TicketTab({ ticket, user, onPickStage }) {
   const [side, setSide] = useState('Related');
   const cust = ticket.account.customer;
   const esc = ticket.escalation;
+  const { tz, code, regulator } = useMarket();
   const stageIndex = PIPELINE.findIndex(([k]) => k === ticket.stage);
   const finished = ticket.status !== 'open';
   return (
@@ -95,7 +96,7 @@ export function TicketTab({ ticket, user, onPickStage }) {
           <Kv label="Wrong escalation"><Dash /></Kv>
         </Section>
         <Section title="Regulatory" collapsible>
-          <Kv label="SAMA Ticket ID"><VisibilityOffOutlined sx={{ fontSize: 18, verticalAlign: 'middle' }} /></Kv>
+          <Kv label={`${regulator} Ticket ID`}><VisibilityOffOutlined sx={{ fontSize: 18, verticalAlign: 'middle' }} /></Kv>
           <Kv label="Regulatory due date"><Dash /></Kv>
           <Kv label="Regulatory escalation stage"><Dash /></Kv>
         </Section>
@@ -103,8 +104,8 @@ export function TicketTab({ ticket, user, onPickStage }) {
           <Kv label="Object ID">{ticket.ref ?? `OBJ-${String(ticket.id).padStart(6, '0')}`}</Kv>
           <Kv label="Reference ID">{ticket.referenceId ?? `TRN-${String(ticket.id).padStart(6, '0')}`}</Kv>
           <Kv label="Owner"><Box component="span" sx={{ color: c.blue }}>{user.username}</Box></Kv>
-          <Kv label="Created At">{fmtDmyTime(ticket.openedAt)}</Kv>
-          <Kv label="Updated At">{fmtDmyTime(ticket.updatedAt)}</Kv>
+          <Kv label="Created At">{fmtDmyTime(ticket.openedAt, tz)}</Kv>
+          <Kv label="Updated At">{fmtDmyTime(ticket.updatedAt, tz)}</Kv>
         </Section>
       </Box>
       <Box sx={{ overflowY: { xs: 'visible', lg: 'auto' } }}>
@@ -117,7 +118,7 @@ export function TicketTab({ ticket, user, onPickStage }) {
               <Box sx={{ minWidth: 0 }}>
                 <Typography sx={{ fontSize: 15 }}>{cust.name}</Typography>
                 <Typography component="div" sx={{ fontSize: 13.5, color: c.label, display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap', overflowWrap: 'anywhere', minWidth: 0 }}>
-                  {cust.email} <GrayChip label="SA" /> {cust.languageCode}
+                  {cust.email} <GrayChip label={code} /> {cust.languageCode}
                 </Typography>
               </Box>
             </Box>
@@ -148,6 +149,7 @@ export function TicketTab({ ticket, user, onPickStage }) {
 
 function RelatedTickets({ ticket, simple = false }) {
   const [open, setOpen] = useState(null);
+  const { tz } = useMarket();
   const prev = ticket.account.previousTickets;
   const row = (key, title, sub, onClick) => (
     <Box
@@ -176,12 +178,12 @@ function RelatedTickets({ ticket, simple = false }) {
       ) : (
         <>
           <Caption a="CUSTOMER_TO_TICKET" b="TICKET" />
-          {row('current', ticket.channel === 'email' ? 'Email ticket' : 'Open session chat ticket', `${fmtDmyTime(ticket.openedAt)} · ${ticket.stageLabel}`)}
+          {row('current', ticket.channel === 'email' ? 'Email ticket' : 'Open session chat ticket', `${fmtDmyTime(ticket.openedAt, tz)} · ${ticket.stageLabel}`)}
         </>
       )}
       {simple && prev.length === 0 && <Typography sx={{ color: c.label, fontSize: 14 }}>No previous tickets for this customer.</Typography>}
       {prev.map((p, i) =>
-        row(i, p.title, `${fmtDmyTime(new Date(Date.now() - p.daysAgo * 86400000).toISOString())} · ${p.status}`, () => {
+        row(i, p.title, `${fmtDmyTime(new Date(Date.now() - p.daysAgo * 86400000).toISOString(), tz)} · ${p.status}`, () => {
           logActivity(ticket.id, 'previous_ticket_open', `${p.title}, ${p.daysAgo} days ago`);
           setOpen(p);
         }),
@@ -203,6 +205,7 @@ function RelatedTickets({ ticket, simple = false }) {
 export function DetailsTab({ ticket, simple = false }) {
   const [side, setSide] = useState('Related');
   const cust = ticket.account.customer;
+  const { tz } = useMarket();
   // Candidates only need the previous tickets.
   if (simple) {
     return (
@@ -219,7 +222,7 @@ export function DetailsTab({ ticket, simple = false }) {
           <Kv label="DeactivatedAt"><Dash /></Kv>
           <Kv label="DeletedAt"><Dash /></Kv>
           <Kv label="Email"><Box component="span" sx={{ color: c.purple }}>{cust.email}</Box></Kv>
-          <Kv label="EmailVerifyDate">{fmtDmyTime(cust.emailVerifiedAt)}</Kv>
+          <Kv label="EmailVerifyDate">{fmtDmyTime(cust.emailVerifiedAt, tz)}</Kv>
           <Kv label="IsPasswordSet"><GrayChip label="Yes" /></Kv>
           <Kv label="Language">{cust.languageCode}</Kv>
           <Kv label="Phone"><Box component="span" sx={{ color: c.purple }}>{cust.phone}</Box></Kv>
@@ -229,8 +232,8 @@ export function DetailsTab({ ticket, simple = false }) {
           <Kv label="Name">{cust.name}</Kv>
           <Kv label="Owner"><Dash /></Kv>
           <Kv label="Co-Owners"><Dash /></Kv>
-          <Kv label="Created At">{fmtDmyTime(cust.registeredAt)}</Kv>
-          <Kv label="Updated At">{fmtDmyTime(cust.registeredAt)}</Kv>
+          <Kv label="Created At">{fmtDmyTime(cust.registeredAt, tz)}</Kv>
+          <Kv label="Updated At">{fmtDmyTime(cust.registeredAt, tz)}</Kv>
           <Kv label="Assignee"><Dash /></Kv>
           <Kv label="Previous assignee"><Dash /></Kv>
         </Section>
@@ -247,6 +250,7 @@ function PurchaseCard({ p, onOpen }) {
   const statusText = { PAID: 'Paid', ACTIVE: 'Active', OVERDUE: 'Overdue', REFUNDED: 'Refunded' }[p.status] ?? p.status;
   const statusColor = { PAID: c.green, ACTIVE: c.blue, OVERDUE: c.red, REFUNDED: c.blue }[p.status] ?? c.label;
   const refunded = p.status === 'REFUNDED';
+  const { tz } = useMarket();
   // The processing fee is charged with installment 1, so it counts as paid once that installment is.
   // The fee is part of what was paid only on receipts whose total includes it. Tickets made before
   // that change keep their old receipt.
@@ -284,7 +288,7 @@ function PurchaseCard({ p, onOpen }) {
           <Box key={i.n} sx={{ height: 3, borderRadius: 2, bgcolor: i.status === 'OVERDUE' ? c.red : i.status === 'PAUSED' ? c.orange : i.status === 'PAID' ? '#8D98A5' : c.line }} />
         ))}
       </Box>
-      <Typography sx={{ fontSize: 13, fontWeight: 500 }}>{fmtDate(p.date)}</Typography>
+      <Typography sx={{ fontSize: 13, fontWeight: 500 }}>{fmtDate(p.date, tz)}</Typography>
       <Typography sx={{ fontSize: 12.5, color: c.label }}>Purchased</Typography>
     </Box>
   );

@@ -3,12 +3,16 @@
 // Written for serverless hosting: no timers and no state in memory. Work that outlasts a request
 // runs through background(), and anything that was lost is picked up by sweepTickets() on the next
 // poll. Every change to a ticket goes through mutateTicket(), which detects concurrent writers.
+//
+// Every ticket belongs to the market of its candidate (ctx.region, content/regions.js): its customer,
+// account, procedures, wording and grading all follow it. Tickets from before regions are Saudi.
 
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { waitUntil } from '@vercel/functions';
 import { db, nowIso } from './db.js';
-import { createCustomer, scenarioById, MOODS, BOT_GREETING, nudgeLines, planFollowUp, planReplyDelay, typingMs } from '../content/scenarios.js';
-import { TRAINING as T } from '../content/training-config.js';
+import { createCustomer, scenarioById, scenariosFor, MOODS, BOT_GREETING, nudgeLines, planFollowUp, planReplyDelay, typingMs } from '../content/scenarios.js';
+import { TRAINING as T, trainingFor } from '../content/training-config.js';
+import { REGIONS, normRegion } from '../content/regions.js';
 import { AiError, assistTurn } from './ai.js';
 import { END_TOKEN, aiHistory, customerSystem, writeCustomerMessage } from './customer.js';
 import { gradeTicket } from './grader.js';
@@ -52,6 +56,17 @@ const load = async (id) => {
   return row ? parse(row) : null;
 };
 
+// The market of a ticket.
+const regionOf = (t) => normRegion(t.ctx?.region);
+// A ticket's scenario as its region tells it. null when the scenario does not serve that region.
+const scenarioOf = (t) => scenarioById(t.scenario_id, regionOf(t));
+
+// What the CRM needs to show an account in its market, for accounts made before regions existed.
+function marketOf(region) {
+  const R = REGIONS[region];
+  return { region, country: R.country, currency: R.currency, currencyAr: R.currencyAr, tz: R.tz, idName: R.idShort, phoneIdCheck: R.phoneIdCheck };
+}
+
 // Read, change and write back, retrying if another request changed the ticket in between.
 // fn changes the ticket it receives. Returning { abort: value } leaves the ticket as it was.
 async function mutateTicket(id, fn) {
@@ -93,9 +108,11 @@ export async function ownedTicket(id, userId) {
 // Only admins see evaluations. A trainee sees a finished ticket only as finished.
 export function clientTicket(p, viewer) {
   const staff = viewer?.role === 'admin';
+  const region = normRegion(p.ctx.region);
   return {
     id: p.id,
     ref: p.ref,
+    region,
     referenceId: p.ctx.referenceId ?? null,
     stage: p.stage,
     stageLabel: STAGES[p.stage],
@@ -112,7 +129,7 @@ export function clientTicket(p, viewer) {
     customerLang: p.lang,
     channel: p.ctx.channel ?? 'chat',
     subject: p.ctx.subject ?? null,
-    account: p.account,
+    account: p.account?.market ? p.account : { ...p.account, market: marketOf(region) },
     conversation: p.conversation,
     evaluation: staff && p.evaluation ? (({ reviewNotes, ...rest }) => rest)(p.evaluation) : null,
     escalation: p.ctx.escalation ?? null,
@@ -135,9 +152,16 @@ export async function listOpenTickets(user) {
 }
 
 // ── AI customer ───────────────────────────────────────────────────────────────
+// Offline replies, in each region's Arabic.
 const MOCK_LINES = {
-  en: ['ok so what do i do now', 'I see. Can you explain that again?', 'Alright, thank you.'],
-  ar: ['طيب وش أسوي الحين', 'ما فهمت، ممكن توضح أكثر؟', 'تمام، مشكور.'],
+  SA: {
+    en: ['ok so what do i do now', 'I see. Can you explain that again?', 'Alright, thank you.'],
+    ar: ['طيب وش أسوي الحين', 'ما فهمت، ممكن توضح أكثر؟', 'تمام، مشكور.'],
+  },
+  GENERAL: {
+    en: ['ok so what do i do now', 'I see. Can you explain that again?', 'Alright, thank you.'],
+    ar: ['طيب شو أسوي الحين', 'ما فهمت، ممكن توضح أكثر؟', 'تمام، مشكور.'],
+  },
 };
 
 function pushSystem(conversation, text) {
@@ -191,8 +215,11 @@ const ticketsToday = async (userId) => (await db.get("SELECT COUNT(*) AS n FROM 
 // opts.limit is set by automatic assignment: the trainee's current capacity, counting only tickets
 // still being worked on. Without it, the fixed tab limit applies, as for an admin taking tickets by hand.
 // opts.practice makes an untimed practice ticket that is never graded. opts.endsAt is when the
-// assessment's time runs out, so the ticket refuses work after it.
+// assessment's time runs out, so the ticket refuses work after it. opts.region: the market, which is
+// the candidate's own; an admin taking a ticket by hand may choose it.
 export async function createTicket(user, opts = {}) {
+  const region = normRegion(opts.region ?? user.region);
+  if (opts.scenarioId && scenarioById(opts.scenarioId, region) === null) return { error: `This scenario is not available for ${REGIONS[region].label}.`, status: 400 };
   const limit = opts.limit ?? T.simulator.maxOpenTabs;
   const activeSet = opts.limit ? "('open','creating')" : ACTIVE_FOR_LIMIT;
   // Automatic assignment never counts a practice ticket, so a stray one cannot block the assessment.
@@ -210,7 +237,10 @@ export async function createTicket(user, opts = {}) {
     lang: opts.lang,
     scenarioId: opts.scenarioId,
     moodKey: opts.moodKey,
+    region,
   });
+  // The Arabic the customer writes in: their own dialect, else the region's.
+  c.ctx.dialect = c.persona.dialectEn ?? REGIONS[c.region].dialectEn;
   c.ctx.referenceId = randomUUID();
   c.ctx.channel = pickChannel(open.map((o) => JSON.parse(o.ctx_json).channel ?? 'chat'), opts.channel);
   if (opts.endsAt) c.ctx.endsAt = opts.endsAt;
@@ -258,12 +288,25 @@ export async function createTicket(user, opts = {}) {
     await db.run('DELETE FROM tickets WHERE id=?', id);
     return { error: 'All tickets for this trainee have been received.', status: 409 };
   }
+  // A practice customer is checked again now that its row exists: an admin may have changed the
+  // candidate's region, or the candidate started, while it was being set up. A change after this point
+  // archives the row, and the opening below then stops.
+  if (opts.practice) {
+    const now = await db.get('SELECT region, assessment_started_at FROM users WHERE id=?', user.id);
+    const moved = normRegion(now?.region) !== region;
+    if (!now || now.assessment_started_at || moved) {
+      await db.run('DELETE FROM tickets WHERE id=?', id);
+      return { error: moved ? 'Your region was changed. Please open a new practice customer.' : 'The assessment has started, so practice is over.', status: 409 };
+    }
+  }
 
   let opening;
   try {
     opening = await writeCustomerMessage({
       system: customerSystem({ lang: c.lang, mood: c.mood, account: c.account }, c.scenario, c.ctx),
       account: c.account,
+      region: c.region,
+      dialect: c.ctx.dialect,
       messages: aiHistory([]),
       lang: c.lang,
       channel: c.ctx.channel,
@@ -301,7 +344,11 @@ export async function createTicket(user, opts = {}) {
   });
   // The row is gone if the AI took so long that a poll cleared it as stuck.
   if (out.abort) {
-    if (opts.practice) return { error: 'The assessment has started, so practice is over.', status: 409 };
+    if (opts.practice) {
+      // Put away while connecting: the assessment started, or the region changed.
+      const now = await db.get('SELECT assessment_started_at FROM users WHERE id=?', user.id);
+      return { error: now?.assessment_started_at ? 'The assessment has started, so practice is over.' : 'This practice customer was put away. Please open a new one.', status: 409 };
+    }
     return { error: 'The customer took too long to connect. Please try again.', status: 503 };
   }
   nudgeReply(out.ticket);
@@ -559,7 +606,9 @@ export async function createPractice(user, lang) {
   if (Number(used.n) >= T.assessment.maxPracticeTickets) return { error: 'You have used all your practice customers. Start the assessment when you are ready.', status: 429 };
   // In the candidate's ticket language when the admin fixed one, otherwise in the guide's language.
   const practiceLang = state.ticketLang !== 'mixed' ? state.ticketLang : lang === 'ar' ? 'ar' : 'en';
-  return createTicket(user, { practice: true, scenarioId: T.assessment.practiceScenario, lang: practiceLang, channel: 'chat', moodKey: 'calm_kind' });
+  // The practice customer of the candidate's region. Any of the region's customers if it has none.
+  const scenarioId = scenarioById(T.assessment.practiceScenario, state.region) ? T.assessment.practiceScenario : undefined;
+  return createTicket(user, { practice: true, scenarioId, lang: practiceLang, channel: 'chat', moodKey: 'calm_kind', region: state.region });
 }
 
 // The time ran out: every open ticket is submitted as it is and graded on what was done. A customer
@@ -615,7 +664,7 @@ export async function maybeHandover(ticketId, rng = Math.random) {
   const H = T.handover;
   if (!H.enabled) return null;
   const t = await load(ticketId);
-  if (!t || t.ctx.handover || !H.stages.includes(t.stage) || !handoverKind(scenarioById(t.scenario_id))) return null;
+  if (!t || t.ctx.handover || !H.stages.includes(t.stage) || !handoverKind(scenarioOf(t))) return null;
   if (rng() >= H.chance) return null;
   if (t.practice || t.ctx.timeUp) return null;
   const from = await loadUser(t.user_id);
@@ -628,6 +677,8 @@ export async function maybeHandover(ticketId, rng = Math.random) {
   for (const u of active) {
     const st = await candidateState(u);
     if (!st.handover || !st.startedAt || (st.endsAt && Date.now() >= Date.parse(st.endsAt))) continue;
+    // The customer stays in their market, so only candidates of the same region.
+    if (st.region !== regionOf(t)) continue;
     // The customer keeps their language, so only candidates who take tickets in it.
     if (st.ticketLang !== 'mixed' && st.ticketLang !== t.lang) continue;
     if (st.items) {
@@ -713,7 +764,7 @@ async function openHandover(user, id, capacity, endsAt) {
   if (busy.n > capacity || !(await wonArrival(user.id, id)) || (await overQuota(user.id))) return requeue();
 
   const t = await load(id);
-  const scenario = scenarioById(t.scenario_id);
+  const scenario = scenarioOf(t);
   const email = t.ctx.channel === 'email';
   const kind = handoverKind(scenario) ?? 'refund';
   const messages = aiHistory(t.conversation.filter((m) => m.role !== 'note'));
@@ -727,6 +778,8 @@ async function openHandover(user, id, capacity, endsAt) {
     raw = await writeCustomerMessage({
       system: customerSystem(t, scenario, t.ctx),
       account: t.account,
+      region: regionOf(t),
+      dialect: t.ctx.dialect,
       lastTraineeText: lastTraineeText(t.conversation),
       messages,
       lang: t.lang,
@@ -821,15 +874,16 @@ async function advanceReply(ticketId) {
 async function writeReply(ticketId, startedAt) {
   const t = await load(ticketId);
   if (!t || t.status !== 'open' || t.ctx.reply?.startedAt !== startedAt) return;
-  const scenario = scenarioById(t.scenario_id);
+  const scenario = scenarioOf(t);
   const forId = unanswered(t) ?? t.ctx.reply.forId;
   const sent = t.conversation.filter((m) => m.role === 'customer').length;
-  const mock = MOCK_LINES[t.lang][Math.min(2, sent - 1)] ?? MOCK_LINES[t.lang][2];
+  const lines = MOCK_LINES[regionOf(t)][t.lang];
+  const mock = lines[Math.min(2, sent - 1)] ?? lines[2];
   let raw;
   let failure = null;
   try {
     if (!scenario) throw new AiError('This customer scenario no longer exists.', 'scenario');
-    raw = await writeCustomerMessage({ system: customerSystem(t, scenario, t.ctx), messages: aiHistory(t.conversation), mockText: mock, lang: t.lang, channel: 'chat', onFail: 'throw', account: t.account, lastTraineeText: lastTraineeText(t.conversation) });
+    raw = await writeCustomerMessage({ system: customerSystem(t, scenario, t.ctx), messages: aiHistory(t.conversation), mockText: mock, lang: t.lang, channel: 'chat', onFail: 'throw', account: t.account, region: regionOf(t), dialect: t.ctx.dialect, lastTraineeText: lastTraineeText(t.conversation) });
   } catch (err) {
     failure = err instanceof AiError ? err.message : 'AI error';
   }
@@ -860,7 +914,7 @@ async function deliverReply(ticketId) {
   const out = await mutateTicket(ticketId, (x) => {
     const r = x.ctx.reply;
     if (x.status !== 'open' || !r?.text || Date.now() < r.revealAt || timeIsUp(x)) return { abort: true };
-    const scenario = scenarioById(x.scenario_id);
+    const scenario = scenarioOf(x);
     const { msg, ended } = customerMessage(r.text, x.account, scenario, x.ctx);
     msg.replyTo = r.forId;
     x.conversation.push(msg);
@@ -996,9 +1050,12 @@ function addEvent(account, tag, category, text, opts = {}) {
 }
 
 // Applies one procedure to a ticket in memory. Returns { error, status } or { result }.
+// Day counts, limits and the currency are the ticket's region's.
 function applyProcedure(t, name, params, user, link) {
   const a = t.account;
   const p = params ?? {};
+  const R = REGIONS[regionOf(t)];
+  const TR = trainingFor(R.key);
   let result = {};
   let line;
   let detail;
@@ -1024,21 +1081,23 @@ function applyProcedure(t, name, params, user, link) {
     case 'extend_due_date': {
       const pur = findPurchase(a, p.purchaseId);
       const inst = pur?.installments.find((i) => i.n === Number(p.installment));
-      const issue = T.extension.agentIssues.find((i) => i.key === p.reason);
+      const issue = TR.extension.agentIssues.find((i) => i.key === p.reason);
       const days = Number(p.days);
       if (!pur || !inst) return { error: 'Choose an order and an installment.', status: 400 };
       if (!issue) return { error: 'Choose a reason.', status: 400 };
       if (!Number.isInteger(days) || days < 1 || days > T.simulator.maxExtensionRequestDays) return { error: 'Enter the number of days.', status: 400 };
       if (inst.status === 'PAUSED') return { error: `Installment ${inst.n} is paused while the dispute on this order is reviewed, so it does not need an extension.`, status: 409 };
+      // Where the market never extends an overdue installment, say so plainly.
+      if (inst.status === 'OVERDUE' && TR.extension.overdueMaxDays === null) return { error: `Installment ${inst.n} is overdue, and an overdue installment cannot be extended.`, status: 409 };
       if (inst.status !== 'UPCOMING') return { error: `Installment ${inst.n} is ${inst.status.toLowerCase()}, so it cannot be extended here.`, status: 409 };
       if (inst.extended) return { error: `Installment ${inst.n} has already been extended once.`, status: 409 };
       inst.extended = true;
       inst.originalDue = inst.due;
       inst.due = new Date(Date.parse(inst.due) + days * 86400000).toISOString();
-      addEvent(a, 'EXTENSION', 'transactions', `${pur.merchant.name} installment ${inst.n} extended ${days} days`, { status: 'PENDING', purchaseId: pur.id, details: [['Reason', issue.issue], ['Requested by', user.username], ['Approval', `within ${T.extension.approvalHours} hours`]] });
+      addEvent(a, 'EXTENSION', 'transactions', `${pur.merchant.name} installment ${inst.n} extended ${days} days`, { status: 'PENDING', purchaseId: pur.id, details: [['Reason', issue.issue], ['Requested by', user.username], ['Approval', `within ${TR.extension.approvalHours} hours`]] });
       line = `Extension requested: ${pur.merchant.name} installment ${inst.n}, ${days} days, ${issue.issue}`;
       detail = line;
-      result = { message: `Request submitted. Approval within ${T.extension.approvalHours} hours.` };
+      result = { message: `Request submitted. Approval within ${TR.extension.approvalHours} hours.` };
       break;
     }
     case 'create_payment_link': {
@@ -1053,23 +1112,24 @@ function applyProcedure(t, name, params, user, link) {
       addEvent(a, 'PAYMENT LINK', 'transactions', `${pur.merchant.name} payment link created`, { purchaseId: pur.id, details: [['Installments', nums.join(', ')], ['Reason', reason], ['Link', link.url]] });
       line = `Payment link created: ${pur.merchant.name}, installments ${nums.join(', ')}`;
       detail = `${line}, reason: ${reason}`;
-      result = { link: link.url, message: `Link created. Active for ${T.repayment.paymentLinkValidityDays} days or until paid.` };
+      result = { link: link.url, message: `Link created. Active for ${TR.repayment.paymentLinkValidityDays} days or until paid.` };
       break;
     }
     case 'create_virtual_iban': {
       addEvent(a, 'VIRTUAL IBAN', 'transactions', 'Virtual IBAN created', { details: [['IBAN', link.iban]] });
       line = 'Virtual IBAN created';
       detail = line;
-      result = { iban: link.iban, message: `Share it with the customer. Credit reaches the wallet within ${T.repayment.virtualIbanCreditWorkingDays} working days.` };
+      result = { iban: link.iban, message: `Share it with the customer. Credit reaches the wallet within ${TR.repayment.virtualIbanCreditWorkingDays} working days.` };
       break;
     }
     case 'top_up_wallet': {
       const amount = Number(p.amount);
-      if (!(amount > 0 && amount <= T.simulator.maxWalletTopUpSar)) return { error: `Enter an amount up to ${T.simulator.maxWalletTopUpSar} SAR.`, status: 400 };
+      const max = TR.simulator.maxWalletTopUp;
+      if (!(amount > 0 && amount <= max)) return { error: `Enter an amount up to ${max} ${R.currency}.`, status: 400 };
       const reason = String(p.reason || '').slice(0, 120);
       a.customer.wallet.balance += amount;
       addEvent(a, 'WALLET TOP-UP', 'transactions', 'Wallet top-up by agent', { amount, status: 'PAID', details: [['Reason', reason]] });
-      line = `Wallet topped up: ${amount} SAR`;
+      line = `Wallet topped up: ${amount} ${R.currency}`;
       detail = `${line}, reason: ${reason}`;
       break;
     }
@@ -1112,9 +1172,10 @@ function applyProcedure(t, name, params, user, link) {
 
 export async function runProcedure(t, name, params, user) {
   // Made once, so a retry after a concurrent write does not change the link shown to the trainee.
+  // The fictional IBAN has the prefix of the ticket's market.
   const link = {
     url: `https://pay.training.example/${randomBytes(6).toString('hex')}`,
-    iban: `SA00 TRNG ${randomInt(1000, 9999)} ${randomInt(1000, 9999)} ${randomInt(1000, 9999)}`,
+    iban: `${REGIONS[regionOf(t)].ibanPrefix} ${randomInt(1000, 9999)} ${randomInt(1000, 9999)} ${randomInt(1000, 9999)}`,
   };
   let result = {};
   const out = await mutateTicket(t.id, (x) => {
@@ -1211,7 +1272,7 @@ export async function recoverStaleGrading() {
 
 async function runGrading(ticketId) {
   const t = await load(ticketId);
-  const scenario = scenarioById(t.scenario_id);
+  const scenario = scenarioOf(t);
   let evaluation;
   try {
     evaluation = await gradeTicket({ ticket: t, scenario, ctx: t.ctx, account: t.account, conversation: t.conversation, activity: t.activity, timeUp: Boolean(t.ctx.timeUp) });
@@ -1251,17 +1312,19 @@ export async function dismissTicket(t) {
 async function sendFollowUp(ticketId, lastId) {
   const t = await load(ticketId);
   if (!t) return;
-  const lines = nudgeLines(t.mood, t.lang, t.account.customer.nationalId.gender);
+  const lines = nudgeLines(t.mood, t.lang, t.account.customer.nationalId.gender, regionOf(t));
   const canned = lines[t.nudges] ?? lines[0] ?? '...';
   const last = t.conversation.find((m) => m.id === lastId);
   const minutes = Math.max(1, Math.round((Date.now() - Date.parse(last.ts)) / 60000));
   let raw = canned;
   try {
-    const scenario = scenarioById(t.scenario_id);
+    const scenario = scenarioOf(t);
     if (!scenario) throw new Error('scenario');
     raw = await writeCustomerMessage({
       system: customerSystem(t, scenario, t.ctx),
       account: t.account,
+      region: regionOf(t),
+      dialect: t.ctx.dialect,
       lastTraineeText: lastTraineeText(t.conversation),
       messages: [...aiHistory(t.conversation), { role: 'user', content: `(The agent has not replied for about ${minutes} minutes. Send one short follow-up in character, in your language. Do not add new facts.)` }],
       mockText: canned,
@@ -1347,10 +1410,11 @@ export async function sweepTickets(userId) {
 
 // ── Results views ─────────────────────────────────────────────────────────────
 function resultRow(t) {
-  const scenario = scenarioById(t.scenario_id);
+  const scenario = scenarioOf(t);
   return {
     id: t.id,
     ref: t.ref,
+    region: regionOf(t),
     title: scenario?.title ?? t.scenario_id,
     mood: MOODS[t.mood]?.label ?? t.mood,
     lang: t.lang,
@@ -1366,13 +1430,16 @@ function resultRow(t) {
     timeUp: Boolean(t.ctx.timeUp),
     kbAsks: t.activity.filter((a) => a.type === 'kb_ask').length,
     handoverFrom: t.ctx.handover?.fromUser ?? null,
+    // An untimed practice customer, never graded. Shown to admins so practice work is never invisible.
+    practice: Boolean(t.practice),
   };
 }
 
+// A candidate's tickets for the admin, practice customers included and marked as such.
 export async function traineeResults(userId) {
   await expireDueAssessments();
   await recoverStaleGrading();
-  const rows = await db.all("SELECT t.*, (SELECT COUNT(*) FROM review_comments c WHERE c.ticket_id=t.id) AS comments FROM tickets t WHERE t.user_id=? AND t.practice=0 AND t.status<>'creating' ORDER BY t.id DESC", userId);
+  const rows = await db.all("SELECT t.*, (SELECT COUNT(*) FROM review_comments c WHERE c.ticket_id=t.id) AS comments FROM tickets t WHERE t.user_id=? AND t.status<>'creating' ORDER BY t.practice, t.id DESC", userId);
   return rows.map((r) => ({ ...resultRow(parse(r)), comments: Number(r.comments) }));
 }
 
@@ -1391,10 +1458,11 @@ export async function myGradedTicket(id, user) {
 export async function adminTicket(id) {
   const t = await load(Number(id));
   if (!t) return null;
-  return { ...clientTicket(t, { role: 'admin' }), activity: t.activity, scenarioTitle: scenarioById(t.scenario_id)?.title, mood: MOODS[t.mood]?.label, reviewNotes: t.evaluation?.reviewNotes ?? [] };
+  return { ...clientTicket(t, { role: 'admin' }), activity: t.activity, scenarioTitle: scenarioOf(t)?.title, mood: MOODS[t.mood]?.label, reviewNotes: t.evaluation?.reviewNotes ?? [] };
 }
 
-export const extensionReasons = () => T.extension.agentIssues.map(({ key, issue }) => ({ key, issue }));
+// The reasons an agent may extend for, in one region.
+export const extensionReasons = (region = 'SA') => trainingFor(normRegion(region)).extension.agentIssues.map(({ key, issue }) => ({ key, issue }));
 
 // ── Admin review ──────────────────────────────────────────────────────────────
 // Admins read any ticket, live or finished, and pin comments to single messages or to the whole
@@ -1448,18 +1516,21 @@ export async function deleteReviewComment(ref, commentId) {
 }
 
 // ── Tour practice ticket ──────────────────────────────────────────────────────
-// A sample customer shown under the CRM tour before any real ticket arrives. Never stored.
-export function demoTicket(user) {
-  const c = createCustomer({ scenarioId: 'refund-late', lang: 'en', moodKey: 'calm_kind' });
+// A sample customer shown under the CRM tour before any real ticket arrives. Never stored. It is a
+// customer of the viewer's region (an admin may choose one), from a refund scenario that serves it.
+export function demoTicket(user, region = user.region) {
+  const reg = normRegion(region);
+  const scenario = scenarioById('refund-late', reg) ?? scenariosFor(reg).find((s) => s.kb[0] === 'bnpl-refunds') ?? scenariosFor(reg)[0];
+  const c = createCustomer({ scenarioId: scenario.id, lang: 'en', moodKey: 'calm_kind', region: reg });
   const now = Date.now();
   const at = (s) => new Date(now - s * 1000).toISOString();
   const name = String(user.display_name ?? user.username).split(/\s+/)[0];
   const conversation = [
     { id: 'd1', role: 'system', text: 'Ticket created Group general', ts: at(90) },
-    { id: 'd2', role: 'bot', actor: 'Tabby Bot', text: 'Hello, welcome to Tabby chat.', ts: at(85) },
+    { id: 'd2', role: 'bot', actor: 'Tabby Bot', text: BOT_GREETING.en[0], ts: at(85) },
     { id: 'd3', role: 'system', text: `Assigned to ${user.username} by helpdesk_service`, ts: at(60) },
     { id: 'd4', role: 'customer', actor: c.account.customer.email, text: 'Hi, my refund still has not reached my bank account. Can you check?', ts: at(55) },
-    { id: 'd5', role: 'agent', auto: true, actor: user.username, text: `Hello, my name is ${name}, I will be helping you today.`, ts: at(54) },
+    { id: 'd5', role: 'agent', auto: true, actor: user.username, text: T.automation.greeting.en.replace('{agent}', name), ts: at(54) },
     { id: 'd6', role: 'customer', actor: c.account.customer.email, text: 'Thanks. It has been a while now.', ts: at(20) },
   ];
   return clientTicket({
@@ -1529,7 +1600,7 @@ export async function calibrationReport() {
       for (const x of [...(t.evaluation.areas ?? []), ...(t.evaluation.compliance ?? [])]) if (ai[x.key] !== manual[x.key]) reasons[x.key] = x.reasoning || x.coaching || '';
       if (ai.accurate_info !== manual.accurate_info) reasons.accurate_info = (t.evaluation.areas ?? []).find((a) => a.key === 'resolution')?.reasoning ?? '';
       return {
-        ref: t.ref, trainee: r.display_name, title: scenarioById(t.scenario_id)?.title ?? t.scenario_id, finishedAt: t.finished_at,
+        ref: t.ref, trainee: r.display_name, title: scenarioOf(t)?.title ?? t.scenario_id, finishedAt: t.finished_at,
         aiScore: t.evaluation.score, manualScore: Number(r.m_score), diff: t.evaluation.score - Number(r.m_score),
         ai, manual, disagreements: Object.keys(reasons), aiReasoning: reasons, note: r.m_note, assessor: r.m_author,
       };

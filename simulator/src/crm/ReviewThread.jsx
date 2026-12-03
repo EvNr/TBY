@@ -10,7 +10,7 @@ import AddCommentOutlined from '@mui/icons-material/AddCommentOutlined';
 import DeleteOutline from '@mui/icons-material/DeleteOutlineOutlined';
 import RateReviewOutlined from '@mui/icons-material/RateReviewOutlined';
 import { c } from '../theme.js';
-import { fmtDmyTime, fmtTime } from './common.jsx';
+import { fmtDmyTime, fmtTime, useMarket } from './common.jsx';
 
 const COMMENT_BG = '#E8F1FF';
 const COMMENT_LINE = '#1D6FD1';
@@ -80,13 +80,14 @@ const WHO = (m, prior) => {
 
 function Message({ m, comments, editable, onAdd, onDelete }) {
   const [open, setOpen] = useState(false);
+  const { tz } = useMarket();
   const right = m.role === 'agent' || m.role === 'bot' || m.role === 'note';
   const bg = m.role === 'note' ? c.note : right ? c.agentBubble : c.customerBubble;
   return (
     <Box id={`msg-${m.id}`} sx={{ display: 'flex', flexDirection: 'column', alignItems: right ? 'flex-end' : 'flex-start', px: 1, py: 0.5, opacity: m.prior ? 0.7 : 1 }}>
       <Box sx={{ maxWidth: '88%', minWidth: 220, position: 'relative', '&:hover .add-comment': { opacity: 1 } }}>
         <Box sx={{ bgcolor: bg, borderRadius: 3, px: 1.75, py: 1, outline: comments.length ? `2px solid ${COMMENT_LINE}` : 'none' }}>
-          <Typography sx={{ color: c.label, fontSize: 12.5, mb: 0.25 }}>{WHO(m, m.prior)} · {fmtTime(m.ts)}</Typography>
+          <Typography sx={{ color: c.label, fontSize: 12.5, mb: 0.25 }}>{WHO(m, m.prior)} · {fmtTime(m.ts, tz)}</Typography>
           {m.subject && <Typography dir="auto" sx={{ fontWeight: 600, fontSize: 14, mb: 0.5 }}>{m.subject}</Typography>}
           <Typography component="div" dir="auto" sx={{ fontSize: 14.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.55 }}>{m.text}</Typography>
           {m.attachments?.map((a) => <Typography key={a.name} sx={{ fontSize: 13, color: c.label, mt: 0.5 }}>Attachment: {a.name}</Typography>)}
@@ -114,6 +115,8 @@ function Message({ m, comments, editable, onAdd, onDelete }) {
 // onAdd(messageId | null, text) returns true when saved. Without onAdd the thread is read only.
 export default function ReviewThread({ ticket, comments, onAdd, onDelete, showSystem = false }) {
   const editable = Boolean(onAdd);
+  // Message times in the ticket's time zone, like the candidate saw them. Comments keep the reader's own.
+  const { tz } = useMarket();
   const byMessage = new Map();
   for (const cm of comments) {
     const k = cm.messageId ?? '';
@@ -127,7 +130,7 @@ export default function ReviewThread({ ticket, comments, onAdd, onDelete, showSy
       {items.map((m) =>
         m.role === 'system' ? (
           <Typography key={m.id} sx={{ textAlign: 'center', color: /^Ticket reopened/.test(m.text) ? COMMENT_LINE : c.label, fontWeight: /^Ticket reopened/.test(m.text) ? 600 : 400, fontSize: 12.5, py: 0.5 }}>
-            {/^Ticket reopened/.test(m.text) ? 'Handover: the customer came back. Earlier messages were handled by another agent.' : m.text} · {fmtTime(m.ts)}
+            {/^Ticket reopened/.test(m.text) ? 'Handover: the customer came back. Earlier messages were handled by another agent.' : m.text} · {fmtTime(m.ts, tz)}
           </Typography>
         ) : (
           <Message key={m.id} m={m} comments={byMessage.get(m.id) ?? []} editable={editable} onAdd={onAdd} onDelete={onDelete} />

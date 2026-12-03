@@ -20,7 +20,7 @@ import CloseOutlined from '@mui/icons-material/CloseOutlined';
 import SearchOutlined from '@mui/icons-material/SearchOutlined';
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined';
 import { c } from '../theme.js';
-import { fmtDate } from './common.jsx';
+import { fmtDate, useMarket } from './common.jsx';
 import { api, logActivity } from '../api.js';
 
 const SECTIONS = [
@@ -67,6 +67,7 @@ function ProcedureForm({ form, ticket, reasons, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const set = (patch) => setV((o) => ({ ...o, ...patch }));
   const purchase = purchases.find((p) => p.id === v.purchaseId);
+  const { tz, currency } = useMarket();
 
   async function submit() {
     setBusy(true);
@@ -95,7 +96,7 @@ function ProcedureForm({ form, ticket, reasons, onClose, onDone }) {
   const titles = Object.fromEntries(SECTIONS.flatMap((s) => s.items));
   const orderSelect = (
     <TextField select label="Order" value={v.purchaseId} onChange={(e) => set({ purchaseId: e.target.value, installment: '', installments: [] })} fullWidth>
-      {purchases.map((p) => <MenuItem key={p.id} value={p.id}>{p.merchant.name}, {fmtDate(p.date)}</MenuItem>)}
+      {purchases.map((p) => <MenuItem key={p.id} value={p.id}>{p.merchant.name}, {fmtDate(p.date, tz)}</MenuItem>)}
     </TextField>
   );
 
@@ -133,7 +134,7 @@ function ProcedureForm({ form, ticket, reasons, onClose, onDone }) {
             <>
               {orderSelect}
               <TextField select label="Installment" value={v.installment} onChange={(e) => set({ installment: e.target.value })} fullWidth>
-                {purchase?.installments.map((i) => <MenuItem key={i.n} value={i.n}>{i.n} of {purchase.installments.length}, due {fmtDate(i.due)} ({i.status.toLowerCase()})</MenuItem>)}
+                {purchase?.installments.map((i) => <MenuItem key={i.n} value={i.n}>{i.n} of {purchase.installments.length}, due {fmtDate(i.due, tz)} ({i.status.toLowerCase()})</MenuItem>)}
               </TextField>
               <TextField select label="Reason" value={v.reason} onChange={(e) => set({ reason: e.target.value })} fullWidth>
                 {reasons.map((r) => <MenuItem key={r.key} value={r.key}>{r.issue}</MenuItem>)}
@@ -151,7 +152,7 @@ function ProcedureForm({ form, ticket, reasons, onClose, onDone }) {
                     key={i.n}
                     sx={{ display: 'block', m: 0 }}
                     control={<Checkbox size="small" checked={v.installments.includes(i.n)} onChange={(e) => set({ installments: e.target.checked ? [...v.installments, i.n] : v.installments.filter((n) => n !== i.n) })} />}
-                    label={`${i.n} of ${purchase.installments.length}, due ${fmtDate(i.due)} (${i.status.toLowerCase()})`}
+                    label={`${i.n} of ${purchase.installments.length}, due ${fmtDate(i.due, tz)} (${i.status.toLowerCase()})`}
                   />
                 ))}
                 {purchase?.installments.some((i) => i.status === 'PAUSED') && (
@@ -163,7 +164,7 @@ function ProcedureForm({ form, ticket, reasons, onClose, onDone }) {
           )}
           {name === 'top_up_wallet' && (
             <>
-              <TextField label="Amount (SAR)" type="number" value={v.amount} onChange={(e) => set({ amount: e.target.value })} fullWidth />
+              <TextField label={`Amount (${currency})`} type="number" value={v.amount} onChange={(e) => set({ amount: e.target.value })} fullWidth />
               <TextField label="Reason" value={v.reason} onChange={(e) => set({ reason: e.target.value })} fullWidth />
             </>
           )}

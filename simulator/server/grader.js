@@ -5,11 +5,15 @@
 // record. A failure the record does not back up is sent back once for correction, and if it is
 // still unsupported it is dropped, so a trainee is never failed on something they did not do.
 // The score is computed here in code, so a trainee cannot talk the grader into a number.
+//
+// A ticket is graded against the Knowledge Hub of its own region (ctx.region; older tickets are Saudi).
 
 import { AREAS, COMPLIANCE, frameworkText, finalScore } from '../content/quality-framework.js';
 import { fullKbText, articleBySlug, articleToText } from '../content/articles.js';
 import { MOODS } from '../content/scenarios.js';
+import { REGIONS, normRegion } from '../content/regions.js';
 import { AiError, gradeTurn } from './ai.js';
+import { inCountry } from './customer.js';
 
 const areaKeys = AREAS.map((a) => a.key);
 const complianceKeys = COMPLIANCE.map((c) => c.key);
@@ -102,7 +106,21 @@ export const EVALUATION_SCHEMA = {
   additionalProperties: false,
 };
 
-const STATIC_SYSTEM = `You are a senior quality analyst grading a trainee customer support agent in a training simulator for a Saudi pay-in-4 product. You grade against the quality form and the training knowledge base below. Your grade decides how this person is coached, so it must be fair, exact and backed by the record.
+// The market of a ticket. Tickets from before regions have none and are Saudi.
+const regionOf = ({ ctx, account }) => normRegion(ctx?.region ?? account?.market?.region);
+
+// The quality form is the same in every region and names no market.
+const frameworkFor = (region) => frameworkText(region);
+
+// The grader's system prompt for one region: its market, quality form and Knowledge Hub. Built once
+// per region, so the text stays the same and is cached. Exported for tests.
+const STATIC_SYSTEM = {};
+export const staticSystemFor = (region = 'SA') => {
+  const reg = normRegion(region);
+  return (STATIC_SYSTEM[reg] ??= buildStaticSystem(reg));
+};
+
+const buildStaticSystem = (region) => `You are a senior quality analyst grading a trainee customer support agent in a training simulator for a pay-in-4 product in ${inCountry(region)}. You grade against the quality form and the training knowledge base below. Your grade decides how this person is coached, so it must be fair, exact and backed by the record.
 
 HOW TO GRADE, IN THIS ORDER
 1. Read the whole record before you form any view: the scenario, the customer card, the account truth, the ticket facts, the activity log, and the transcript to its last line. Never judge from the first messages.
@@ -166,16 +184,16 @@ RESOLUTION CORRECT
 OUTPUT TEXT
 - coaching: one or two practical sentences to the trainee, in English, on what to do differently or keep doing.
 - summary: 2 to 3 sentences in English, addressed to the trainee, about the outcome and the main point to work on.
-- model_reply: the single reply a strong agent would have sent as the key resolution message, in the customer's language, in this customer's context, following the knowledge base.
+- model_reply: the single reply a strong agent would have sent as the key resolution message, in the customer's language, in this customer's context, following the knowledge base. Amounts are in ${REGIONS[region].currency} (${REGIONS[region].currencyAr} in Arabic).
 
 OUTPUT FORMAT
 Reply with one JSON object and nothing else: no code fence, no text before or after it. It must match this JSON Schema exactly, with every required field, the property names as written, and only the enum values listed. areas has one entry per area key and compliance one entry per compliance key from the quality form.
 ${JSON.stringify(EVALUATION_SCHEMA)}
 
-${frameworkText()}
+${frameworkFor(region)}
 
 TRAINING KNOWLEDGE BASE
-${fullKbText()}`;
+${fullKbText(region)}`;
 
 function fmtElapsed(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -197,7 +215,7 @@ const NON_REPLY_WORDS = new Set([
   'test', 'tests', 'testing', 'tst', 'asdf', 'qwerty', 'placeholder', 'dummy', 'sample', 'message', 'ignore', 'please',
   'this', 'is', 'a', 'just', 'hello', 'hi', 'hey', 'there', 'world', 'ok', 'okay', 'how', 'are', 'you', 'good', 'morning',
   'afternoon', 'evening', 'dear', 'تست', 'تجربه', 'اختبار', 'رساله', 'هذه', 'هذا', 'مرحبا', 'اهلا', 'وسهلا', 'اهلين', 'هلا',
-  'السلام', 'عليكم', 'سلام', 'كيف', 'حالك', 'الحال', 'صباح', 'مساء', 'الخير', 'النور',
+  'السلام', 'عليكم', 'سلام', 'كيف', 'حالك', 'الحال', 'صباح', 'مساء', 'الخير', 'النور', 'شحالك', 'شخبارك', 'شلونك',
   // Pleasantries that only open a conversation. Arabic words in the normalised form isRealReply uses.
   'ورحمه', 'الله', 'وبركاته', 'حياك', 'يا', 'اليوم', 'عميلنا', 'العزيز', 'customer', 'i', 'im', 're', 'hope', 'well', 'doing',
   'today', 'am', 'fine', 'thanks', 'thank', 'sir', 'madam',
@@ -270,6 +288,7 @@ function ticketFacts({ ticket, ctx, conversation, activity, timeUp }) {
 }
 
 export function buildRecord({ ticket, scenario, ctx, account, conversation, activity, timeUp }) {
+  const region = regionOf({ ctx, account });
   const opened = Date.parse(ticket.opened_at);
   const rel = (ts) => fmtElapsed(Date.parse(ts) - opened);
   const atOf = new Map(conversation.map((m) => [m.id, m.ts]));
@@ -319,7 +338,7 @@ Title: ${scenario.title}
 Customer language: ${ticket.lang === 'ar' ? 'Arabic' : 'English'}
 Channel: ${ctx.channel === 'email' ? 'Email' : 'Chat'}
 Customer mood: ${MOODS[ticket.mood]?.label ?? ticket.mood}
-Most relevant KB article(s): ${scenario.kb.map((s) => articleBySlug(s)?.title).join(', ')}
+Most relevant KB article(s): ${scenario.kb.map((s) => articleBySlug(s, region)?.title).join(', ')}
 Expected investigation:
 ${scenario.investigate(ctx).map((x) => `- ${x}`).join('\n')}
 Expected handling:
@@ -598,11 +617,12 @@ export function shapeProblems(value, schema = EVALUATION_SCHEMA, at = 'evaluatio
 const SHAPE_RETRY_BEFORE_MS = 170000;
 const CORRECTION_BEFORE_MS = 110000;
 
-async function gradeInShape(user, mock, startedAt = Date.now()) {
+async function gradeInShape(user, mock, startedAt = Date.now(), region = 'SA') {
+  const staticSystem = staticSystemFor(region);
   let first;
   let problems;
   try {
-    first = await gradeTurn({ staticSystem: STATIC_SYSTEM, user, mock });
+    first = await gradeTurn({ staticSystem, user, mock });
     problems = shapeProblems(first);
   } catch (err) {
     // Not valid JSON at all: ask once more with the broken reply in front of the grader.
@@ -623,16 +643,17 @@ Your previous reply did not match the required JSON Schema:
 ${problems.map((p) => `- ${p}`).join('\n')}
 
 Return the complete evaluation again as one JSON object that matches the schema exactly.`;
-  const second = await gradeTurn({ staticSystem: STATIC_SYSTEM, user: retry, mock });
+  const second = await gradeTurn({ staticSystem, user: retry, mock });
   if (shapeProblems(second).length) throw new AiError('The evaluation could not be read. Please retry.', 'shape');
   return second;
 }
 
 export async function gradeTicket(args) {
+  const region = regionOf(args);
   const record = buildRecord(args);
   const mock = mockVerdict(args);
   const startedAt = Date.now();
-  let raw = await gradeInShape(record, mock, startedAt);
+  let raw = await gradeInShape(record, mock, startedAt, region);
   const rec = { ...args };
   const failProblems = (r) => {
     const failing = [...AREAS.map((a) => ['areas', a]), ...COMPLIANCE.map((c) => ['compliance', c])].filter(([g, d]) => r[g]?.[d.key]?.verdict === 'fail').map(([g, d]) => `${g}.${d.key}`);
@@ -654,7 +675,7 @@ ${problems.map((p) => `- ${p}`).join('\n')}
 
 Read the record again and return the full corrected evaluation. Keep every verdict the record supports, fix the rest.`;
     try {
-      raw = await gradeInShape(correction, mock, startedAt);
+      raw = await gradeInShape(correction, mock, startedAt, region);
     } catch (err) {
       console.warn('[grader] correction failed, keeping the first evaluation:', err?.code ?? err?.name ?? 'error');
     }
@@ -674,10 +695,11 @@ Read the record again and return the full corrected evaluation. Keep every verdi
     scenarioTitle: args.scenario.title,
     moodLabel: MOODS[args.ticket.mood]?.label ?? args.ticket.mood,
     lang: args.ticket.lang,
+    region,
     channel: args.ctx.channel ?? 'chat',
-    kb: args.scenario.kb.map((slug) => ({ slug, title: articleBySlug(slug)?.title })),
+    kb: args.scenario.kb.map((slug) => ({ slug, title: articleBySlug(slug, region)?.title })),
     gradedAt: new Date().toISOString(),
   };
 }
 
-export const kbForCustomer = (scenario) => scenario.kb.map((s) => articleToText(articleBySlug(s))).join('\n\n');
+export const kbForCustomer = (scenario, region = 'SA') => scenario.kb.map((s) => articleToText(articleBySlug(s, normRegion(region)))).join('\n\n');

@@ -1,6 +1,6 @@
 # CX Training Simulator
 
-Training simulator for new CX hires: Pay Later only, Saudi Arabia only, fictional data.
+Training simulator for new CX hires: Pay Later only, fictional data, for two regions: Saudi Arabia and General (the UAE).
 Node + React + MUI. It replaces the trainee screen of the old PHP app and does not need PHP or MySQL.
 It runs locally on a SQLite file, or on Vercel with Postgres.
 
@@ -78,6 +78,13 @@ The admin **AI usage** tab shows spend against the cap.
   "Ask the Knowledge Hub" and handovers are allowed. Every candidate with the same assessment gets the same tickets in the same order.
   Where the admin left a choice ("Any", or several scenarios), it is settled once per candidate. An assessment cannot change once a
   candidate has started it; copy it instead. Assign one when granting access or on the Trainees page.
+- **Regions.** Each candidate is granted access for one region: **Saudi Arabia** or **General (UAE)**. General is for every candidate
+  outside Saudi Arabia (for example in Egypt or the UAE) and shows the UAE everywhere: the Knowledge Hub in English and Arabic,
+  customers and their accounts (AED, UAE mobile numbers, Emirates ID, UAE cards and time), the customers' Emirati dialect, Helper
+  results and the grading. A General candidate never sees anything Saudi, and a Saudi candidate never sees UAE content; the tests check
+  this on everything each region renders. The region can be changed on the Trainees page until the candidate starts. Assessments
+  belong to one region and only take that region's scenarios. Handovers stay within a region. Candidates and tickets from before
+  regions existed are Saudi. Admins can switch region in the Knowledge Hub, the assessment editor and the Training values tab.
 - **Ticket language.** Per candidate, admins choose English only, Arabic only, or mixed. English only and Arabic only apply to every
   ticket, also those an assessment sets. Mixed tickets are 70% English (`simulator.englishShare`).
 - **Ticket limit.** Without an assessment, admins can set how many tickets a candidate receives in total (for example 10). Handovers
@@ -115,7 +122,11 @@ The admin **AI usage** tab shows spend against the cap.
 
 ## Where things live
 
-- `content/training-config.js`: every fee, day count, limit and SLA. All fictional. **The one file to edit.**
+- `content/training-config.js`: every fee, day count, limit and SLA. All fictional. **The one file to edit.** `TRAINING` holds the
+  Saudi values and shared settings; `GENERAL_OVERRIDES` holds what differs for General (UAE), such as no Pay in 4 service fee, AED
+  extension fees and no extension of overdue installments.
+- `content/regions.js`: what is fixed for each region: country, currency, phone and ID formats, cards, time zone, dialect, people,
+  and the words each region must never show.
 - `content/articles.js`: the training KB.
 - `content/scenarios/`: customer scenarios, one file per KB article. `content/kit.js` builds their fictional accounts.
 - `content/scenarios.js`: moods, reply timing, and how a customer is picked.

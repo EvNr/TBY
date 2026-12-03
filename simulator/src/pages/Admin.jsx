@@ -25,18 +25,22 @@ import Tooltip from '@mui/material/Tooltip';
 import IconButton from '@mui/material/IconButton';
 import LinearProgress from '@mui/material/LinearProgress';
 import MenuItem from '@mui/material/MenuItem';
+import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import PersonAddAltOutlined from '@mui/icons-material/PersonAddAltOutlined';
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined';
 import KeyOutlined from '@mui/icons-material/KeyOutlined';
 import AssessmentOutlined from '@mui/icons-material/AssessmentOutlined';
 import { api } from '../api.js';
 import { c } from '../theme.js';
-import { fmtDmyTime } from '../crm/common.jsx';
+import { REGION_OPTIONS, fmtDmyTime, normRegion, regionLabel } from '../crm/common.jsx';
 import { Link as RouterLink } from 'react-router-dom';
 import AssessmentsPanel from './AssessmentsPanel.jsx';
 
 const card = { p: 2.5, borderRadius: 3.5 };
 const dark = { bgcolor: c.dark, '&:hover': { bgcolor: '#000' } };
+// Assessments are built for one region. Older ones without a region are Saudi.
+const inRegion = (a, region) => normRegion(a.region) === normRegion(region);
 
 function CredentialsDialog({ creds, onClose }) {
   const [copied, setCopied] = useState('');
@@ -76,9 +80,17 @@ function AddTraineesDialog({ open, onClose, onCreated }) {
   const [quota, setQuota] = useState('');
   const [assessmentId, setAssessmentId] = useState('');
   const [ticketLang, setTicketLang] = useState('mixed');
+  // No default: every cohort is granted for a region on purpose.
+  const [region, setRegion] = useState('');
   const [assessments, setAssessments] = useState([]);
+  const regionAssessments = region ? assessments.filter((a) => inRegion(a, region)) : [];
   useEffect(() => {
-    if (open) api.get('/api/admin/assessments').then((d) => setAssessments(d.assessments)).catch(() => {});
+    if (!open) return;
+    // Each time the dialog opens, the region (and so the assessment) is chosen again. Cohort, limit and
+    // ticket language are kept, since the next cohort often shares them.
+    setRegion('');
+    setAssessmentId('');
+    api.get('/api/admin/assessments').then((d) => setAssessments(d.assessments)).catch(() => {});
   }, [open]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -86,8 +98,10 @@ function AddTraineesDialog({ open, onClose, onCreated }) {
     setBusy(true);
     setError('');
     try {
-      const d = await api.post('/api/admin/trainees', { names: names.split('\n'), cohort, ticketQuota: quota.trim(), assessmentId: assessmentId || null, ticketLang });
+      const d = await api.post('/api/admin/trainees', { names: names.split('\n'), cohort, region, ticketQuota: quota.trim(), assessmentId: assessmentId || null, ticketLang });
       setNames('');
+      setRegion('');
+      setAssessmentId('');
       onCreated(d.created);
     } catch (err) {
       setError(err.message);
@@ -105,15 +119,33 @@ function AddTraineesDialog({ open, onClose, onCreated }) {
         <TextField label="Cohort (optional)" fullWidth value={cohort} onChange={(e) => setCohort(e.target.value)} sx={{ mb: 2 }} />
         <TextField
           select
+          required
+          label="Region"
+          fullWidth
+          value={region}
+          onChange={(e) => {
+            const next = e.target.value;
+            setRegion(next);
+            // An assessment of the other region cannot be given to these trainees.
+            if (assessmentId && !assessments.some((a) => a.id === assessmentId && inRegion(a, next))) setAssessmentId('');
+          }}
+          helperText="General shows UAE content everywhere: the Knowledge Hub, tickets, customers and grading. Use it for candidates outside Saudi Arabia."
+          sx={{ mb: 2 }}
+        >
+          {REGION_OPTIONS.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
+        </TextField>
+        <TextField
+          select
           label="Assessment"
           fullWidth
+          disabled={!region}
           value={assessmentId}
           onChange={(e) => setAssessmentId(e.target.value)}
-          helperText="The fixed set of tickets, time limit and tools. Without one, trainees get varied tickets, one at a time."
+          helperText={region ? 'The fixed set of tickets, time limit and tools. Without one, trainees get varied tickets, one at a time.' : 'Choose the region first. Only assessments of that region are listed.'}
           sx={{ mb: 2 }}
         >
           <MenuItem value="">None</MenuItem>
-          {assessments.map((a) => <MenuItem key={a.id} value={a.id}>{a.name}</MenuItem>)}
+          {regionAssessments.map((a) => <MenuItem key={a.id} value={a.id}>{a.name}</MenuItem>)}
         </TextField>
         <TextField
           select
@@ -139,7 +171,7 @@ function AddTraineesDialog({ open, onClose, onCreated }) {
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
         <Button onClick={onClose} sx={{ color: c.text }}>Cancel</Button>
-        <Button variant="contained" disabled={busy || !names.trim()} onClick={submit} sx={dark}>Create access</Button>
+        <Button variant="contained" disabled={busy || !names.trim() || !region} onClick={submit} sx={dark}>Create access</Button>
       </DialogActions>
     </Dialog>
   );
@@ -161,6 +193,7 @@ function TicketRows({ rows, showTrainee }) {
             <TableRow key={r.id} hover>
               {showTrainee && <TableCell sx={{ fontWeight: 500 }}>{r.trainee}</TableCell>}
               <TableCell>
+                {r.practice && <Chip size="small" label="Practice, not scored" sx={{ bgcolor: c.orangeBg, color: c.orange, fontWeight: 600, mr: 1, mb: 0.25 }} />}
                 {r.title}
                 {r.handoverFrom && <Typography sx={{ fontSize: 12.5, color: c.label }}>Handover from {r.handoverFrom}</Typography>}
               </TableCell>
@@ -317,6 +350,8 @@ function AssessmentCell({ trainee, assessments, onSaved, onError }) {
     }
   }
   if (trainee.startedAt) return <Typography sx={{ fontSize: 14 }}>{trainee.assessmentName ?? 'None'}</Typography>;
+  // Only assessments of the trainee's region, plus the one they already have.
+  const options = assessments.filter((a) => inRegion(a, trainee.region) || a.id === trainee.assessmentId);
   return (
     <TextField
       select
@@ -328,7 +363,37 @@ function AssessmentCell({ trainee, assessments, onSaved, onError }) {
       sx={{ minWidth: 150, maxWidth: 220 }}
     >
       <MenuItem value="">None</MenuItem>
-      {assessments.map((a) => <MenuItem key={a.id} value={a.id}>{a.name}</MenuItem>)}
+      {options.map((a) => <MenuItem key={a.id} value={a.id}>{a.name}</MenuItem>)}
+    </TextField>
+  );
+}
+
+// Which region a trainee is trained for. It cannot change once they have started.
+function RegionCell({ trainee, onSaved, onError }) {
+  const [busy, setBusy] = useState(false);
+  async function pick(value) {
+    setBusy(true);
+    try {
+      await api.post(`/api/admin/trainees/${trainee.id}/region`, { region: value });
+      onSaved();
+    } catch (err) {
+      onError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (trainee.startedAt) return <Typography sx={{ fontSize: 14, whiteSpace: 'nowrap' }}>{regionLabel(trainee.region)}</Typography>;
+  return (
+    <TextField
+      select
+      size="small"
+      value={normRegion(trainee.region)}
+      disabled={busy}
+      onChange={(e) => pick(e.target.value)}
+      slotProps={{ htmlInput: { 'aria-label': `Region for ${trainee.displayName}` } }}
+      sx={{ minWidth: 140 }}
+    >
+      {REGION_OPTIONS.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
     </TextField>
   );
 }
@@ -366,6 +431,7 @@ function LanguageCell({ trainee, onSaved, onError }) {
 
 const PROGRESS = {
   not_started: ['Not started', c.soft, c.label],
+  practice_only: ['Practice only', c.orangeBg, c.orange],
   in_progress: ['In progress', c.greenBg, c.green],
   time_up: ['Time ran out', c.orangeBg, c.orange],
   finished: ['Finished', c.soft, c.text],
@@ -452,7 +518,7 @@ function TraineesPanel() {
           <Table size="small">
             <TableHead>
               <TableRow>
-                <TableCell>Name</TableCell><TableCell>Username</TableCell><TableCell>Cohort</TableCell><TableCell>Assessment</TableCell><TableCell>Language</TableCell><TableCell>Progress</TableCell><TableCell>Last active</TableCell>
+                <TableCell>Name</TableCell><TableCell>Username</TableCell><TableCell>Cohort</TableCell><TableCell>Region</TableCell><TableCell>Assessment</TableCell><TableCell>Language</TableCell><TableCell>Progress</TableCell><TableCell>Last active</TableCell>
                 <TableCell align="right">Tickets received</TableCell><TableCell align="right">Avg score</TableCell>
                 <TableCell align="right"><Tooltip title="Questions asked to Ask the Knowledge Hub during the assessment" arrow><span>Questions asked</span></Tooltip></TableCell>
                 <TableCell>Ticket limit</TableCell><TableCell>Access</TableCell><TableCell align="right">Actions</TableCell>
@@ -464,11 +530,17 @@ function TraineesPanel() {
                   <TableCell sx={{ fontWeight: 500 }}>{t.displayName}</TableCell>
                   <TableCell>{t.username}</TableCell>
                   <TableCell>{t.cohort || '—'}</TableCell>
+                  <TableCell><RegionCell trainee={t} onSaved={load} onError={setError} /></TableCell>
                   <TableCell><AssessmentCell trainee={t} assessments={assessments} onSaved={load} onError={setError} /></TableCell>
                   <TableCell><LanguageCell trainee={t} onSaved={load} onError={setError} /></TableCell>
                   <TableCell>
                     <Chip size="small" label={PROGRESS[t.progress]?.[0] ?? t.progress} sx={{ bgcolor: PROGRESS[t.progress]?.[1], color: PROGRESS[t.progress]?.[2], fontWeight: 600 }} />
                     {t.progress === 'in_progress' && t.endsAt && <Typography sx={{ fontSize: 12.5, color: c.label, mt: 0.25 }}>Ends {fmtDmyTime(t.endsAt)}</Typography>}
+                    {t.progress === 'practice_only' && (
+                      <Typography sx={{ fontSize: 12.5, color: c.orange, mt: 0.25 }}>
+                        {t.practiceTickets} practice {t.practiceTickets === 1 ? 'customer' : 'customers'}, never pressed Start
+                      </Typography>
+                    )}
                   </TableCell>
                   <TableCell>{t.lastActiveAt ? fmtDmyTime(t.lastActiveAt) : 'Never'}</TableCell>
                   <TableCell align="right">{t.assessmentTickets ? `${t.assessmentReceived ?? t.tickets} of ${t.assessmentTickets}` : t.tickets}</TableCell>
@@ -620,11 +692,24 @@ function AdminsPanel({ user }) {
 
 function ValuesPanel() {
   const [rows, setRows] = useState([]);
-  useEffect(() => { api.get('/api/admin/training-values').then((d) => setRows(d.values)).catch(() => {}); }, []);
+  const [region, setRegion] = useState('SA');
+  useEffect(() => {
+    let live = true;
+    setRows([]);
+    api.get(`/api/admin/training-values?region=${region}`).then((d) => live && setRows(d.values)).catch(() => {});
+    return () => { live = false; };
+  }, [region]);
   return (
     <Paper elevation={0} sx={card}>
-      <Typography sx={{ fontWeight: 600, fontSize: 18 }}>Training values</Typography>
-      <Typography sx={{ color: c.label, fontSize: 14, mb: 2 }}>Reference values used across the Knowledge Hub, customer scenarios and grading. All values are for training only.</Typography>
+      <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2, mb: 2, flexWrap: 'wrap' }}>
+        <Box sx={{ flex: 1, minWidth: 260 }}>
+          <Typography sx={{ fontWeight: 600, fontSize: 18 }}>Training values</Typography>
+          <Typography sx={{ color: c.label, fontSize: 14 }}>Reference values used across the Knowledge Hub, customer scenarios and grading, for the region you pick. All values are for training only.</Typography>
+        </Box>
+        <ToggleButtonGroup size="small" exclusive value={region} onChange={(_, v) => v && setRegion(v)} aria-label="Region">
+          {REGION_OPTIONS.map(([v, l]) => <ToggleButton key={v} value={v} sx={{ px: 1.5, textTransform: 'none' }}>{l}</ToggleButton>)}
+        </ToggleButtonGroup>
+      </Box>
       <TableContainer>
         <Table size="small">
           <TableHead><TableRow><TableCell>Area</TableCell><TableCell>Item</TableCell><TableCell>Value</TableCell></TableRow></TableHead>

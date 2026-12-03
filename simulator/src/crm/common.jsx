@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
 import Chip from '@mui/material/Chip';
@@ -7,6 +7,52 @@ import Tooltip from '@mui/material/Tooltip';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import ChevronLeft from '@mui/icons-material/ChevronLeft';
 import { c } from '../theme.js';
+
+// Regions: SA is Saudi Arabia. GENERAL is the United Arab Emirates, used for every candidate outside
+// Saudi Arabia. Anything that is not exactly GENERAL is Saudi, so data from before regions stays Saudi.
+export const normRegion = (r) => (String(r ?? '').toUpperCase() === 'GENERAL' ? 'GENERAL' : 'SA');
+export const REGION_OPTIONS = [['SA', 'Saudi Arabia'], ['GENERAL', 'General (UAE)']];
+export const regionLabel = (r) => (normRegion(r) === 'GENERAL' ? 'General (UAE)' : 'Saudi Arabia');
+
+// What the screens need to show a ticket in its own market. A ticket's account carries its market
+// (account.market); these fill in whatever an older ticket does not have. countryIn: the country as
+// it reads after "in".
+export const MARKETS = {
+  SA: { region: 'SA', country: 'Saudi Arabia', countryIn: 'Saudi Arabia', countryAr: 'المملكة العربية السعودية', code: 'SA', currency: 'SAR', currencyAr: 'ريال', tz: 'Asia/Riyadh', idName: 'National ID', phoneIdCheck: 'Tahaquq', regulator: 'SAMA' },
+  GENERAL: { region: 'GENERAL', country: 'United Arab Emirates', countryIn: 'the United Arab Emirates', countryAr: 'الإمارات العربية المتحدة', code: 'AE', currency: 'AED', currencyAr: 'درهم', tz: 'Asia/Dubai', idName: 'Emirates ID', phoneIdCheck: null, regulator: 'CBUAE' },
+};
+export const marketFor = (region) => MARKETS[normRegion(region)];
+
+// A time zone the browser does not know would make every date throw, so it falls back to the market's.
+function knownTz(tz) {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function marketOf(ticket) {
+  const own = ticket?.account?.market ?? {};
+  const base = marketFor(own.region ?? ticket?.region);
+  const m = { ...base };
+  for (const [k, v] of Object.entries(own)) if (v !== undefined) m[k] = v;
+  m.region = base.region;
+  if (!m.tz || !knownTz(m.tz)) m.tz = base.tz;
+  return m;
+}
+
+const MarketContext = createContext(MARKETS.SA);
+// Everything inside shows the ticket's currency, ID name and time zone.
+export function MarketProvider({ ticket, children }) {
+  const region = ticket?.account?.market?.region ?? ticket?.region;
+  const own = ticket?.account?.market;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const value = useMemo(() => marketOf(ticket), [region, JSON.stringify(own ?? null)]);
+  return <MarketContext.Provider value={value}>{children}</MarketContext.Provider>;
+}
+export const useMarket = () => useContext(MarketContext);
 
 export function Riyal({ size = 13, color = 'currentColor' }) {
   return (
@@ -22,24 +68,49 @@ export function Riyal({ size = 13, color = 'currentColor' }) {
 
 export const fmtNum = (n) => Number(n ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+// The ticket's currency in front of an amount: the riyal sign for SAR, the code for any other currency.
+export function CurrencySign({ size = 13, color }) {
+  const { currency } = useMarket();
+  if (currency === 'SAR') return <Riyal size={size} color={color ?? 'currentColor'} />;
+  return <Box component="span" sx={{ fontSize: Math.round(size * 0.82), fontWeight: 600, letterSpacing: 0.2, mr: 0.4, color: color ?? 'inherit' }}>{currency}</Box>;
+}
+
 export function Amount({ value, bold, size = 14, color }) {
   return (
     <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', fontWeight: bold ? 600 : 400, fontSize: size, color: color ?? 'inherit', whiteSpace: 'nowrap' }}>
-      <Riyal size={size - 1} />
+      <CurrencySign size={size - 1} />
       {fmtNum(value)}
     </Box>
   );
 }
 
-export const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—');
-export const fmtTime = (iso) => (iso ? new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase() : '');
-export const fmtEventTime = (iso) => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toUpperCase();
-export const fmtDmy = (iso) => (iso ? new Date(iso).toLocaleDateString('en-GB') : '—');
-export const fmtDmyTime = (iso) => {
+// Dates and times take the ticket's time zone (useMarket().tz), so they match what the customer says.
+// Without one they use the browser's own.
+const inTz = (tz) => (tz ? { timeZone: tz } : {});
+export const fmtDate = (iso, tz) => (iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', ...inTz(tz) }) : '—');
+export const fmtTime = (iso, tz) => (iso ? new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', ...inTz(tz) }).toLowerCase() : '');
+export const fmtEventTime = (iso, tz) => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', ...inTz(tz) }).toUpperCase();
+export const fmtDmy = (iso, tz) => (iso ? new Date(iso).toLocaleDateString('en-GB', inTz(tz)) : '—');
+export const fmtDmyTime = (iso, tz) => {
   if (!iso) return '—';
   const d = new Date(iso);
-  return `${d.toLocaleDateString('en-GB')} ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+  return `${d.toLocaleDateString('en-GB', inTz(tz))} ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', ...inTz(tz) })}`;
 };
+export const fmtSeconds = (iso, tz) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', ...inTz(tz) });
+
+// Midnight at the start of today in a time zone, in milliseconds.
+export function startOfToday(tz, now = Date.now()) {
+  if (!tz) {
+    const d = new Date(now);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(new Date(now));
+  const p = Object.fromEntries(parts.map((x) => [x.type, Number(x.value)]));
+  const wall = Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second);
+  const offset = wall - Math.floor(now / 1000) * 1000;
+  return Date.UTC(p.year, p.month - 1, p.day) - offset;
+}
 
 const STATUS_TONES = {
   PAID: 'green', SUCCESS: 'green', DELIVERED: 'green', VERIFIED: 'green', Paid: 'green', REFUNDED: 'blue', SENT: 'green',

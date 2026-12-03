@@ -16,7 +16,7 @@ import CheckCircleOutline from '@mui/icons-material/CheckCircleOutlineOutlined';
 import ScheduleOutlined from '@mui/icons-material/ScheduleOutlined';
 import SchoolOutlined from '@mui/icons-material/SchoolOutlined';
 import { c } from '../theme.js';
-import { useNow } from '../crm/common.jsx';
+import { marketFor, useNow } from '../crm/common.jsx';
 
 // The guidance language is shared with the Knowledge Hub.
 export function readGuideLang() {
@@ -39,7 +39,8 @@ const plural = (n, one, many) => (n === 1 ? one : many);
 const TEXT = {
   en: {
     title: 'Welcome to your assessment',
-    intro: 'You will work as a customer support agent for a Pay Later product in Saudi Arabia. Customers contact you by chat or email, and you resolve their issues in a CRM.',
+    // The candidate's market, from their assessment state (s.region). Saudi Arabia when it is missing.
+    intro: (s) => `You will work as a customer support agent for a Pay Later product in ${marketFor(s?.region).countryIn}. Customers contact you by chat or email, and you resolve their issues in a CRM.`,
     planTitle: 'Your assessment',
     tickets: (s) => (s.total ? `${s.total} ${plural(s.total, 'customer', 'customers')} in total.` : 'Customers keep arriving until your trainer ends the session.'),
     time: (s) => (s.timeLimitMin ? `${s.timeLimitMin} minutes. The clock starts only when you press "Start the assessment". When time runs out, your open tickets are submitted as they are.` : 'No time limit.'),
@@ -88,10 +89,12 @@ const TEXT = {
     practiceButton: 'Try a practice customer',
     tourButton: 'Take the tour',
     practiceUsed: 'You have used all practice customers.',
+    practiceNote: 'Practice customer: not timed or scored. Nothing here counts. When you are ready, press "Start the assessment".',
+    practiceReady: 'When you are ready, start the assessment. Customers then arrive one by one and your answers are scored.',
   },
   ar: {
     title: 'مرحبًا بك في التقييم',
-    intro: 'ستعمل موظف خدمة عملاء لمنتج الدفع لاحقًا في المملكة العربية السعودية. يتواصل معك العملاء عبر المحادثة أو البريد الإلكتروني، وتحل مشكلاتهم في نظام إدارة العملاء.',
+    intro: (s) => `ستعمل موظف خدمة عملاء لمنتج الدفع لاحقًا في ${marketFor(s?.region).countryAr}. يتواصل معك العملاء عبر المحادثة أو البريد الإلكتروني، وتحل مشكلاتهم في نظام إدارة العملاء.`,
     planTitle: 'تقييمك',
     tickets: (s) => (s.total ? `${s.total} ${s.total === 1 ? 'عميل' : 'عملاء'} إجمالًا.` : 'يستمر وصول العملاء حتى ينهي المدرب الجلسة.'),
     time: (s) => (s.timeLimitMin ? `${s.timeLimitMin} دقيقة. يبدأ الوقت فقط عند الضغط على "ابدأ التقييم". عند انتهاء الوقت تُرسل تذاكرك المفتوحة كما هي.` : 'لا يوجد حد زمني.'),
@@ -140,6 +143,8 @@ const TEXT = {
     practiceButton: 'جرّب عميل التدريب',
     tourButton: 'ابدأ الجولة',
     practiceUsed: 'استخدمت كل عملاء التدريب.',
+    practiceNote: 'عميل تدريب: بدون وقت أو درجة، ولا شيء هنا يُحتسب. عندما تكون جاهزًا اضغط "ابدأ التقييم".',
+    practiceReady: 'عندما تكون جاهزًا ابدأ التقييم. بعدها يصل العملاء واحدًا تلو الآخر وتُقيَّم إجاباتك.',
   },
 };
 
@@ -192,7 +197,7 @@ export function InstructionsScreen({ state, tourDone, busy = false, lang, onLang
           <Typography sx={{ fontWeight: 700, fontSize: { xs: 22, md: 26 } }}>{t.title}</Typography>
           <LangSwitch lang={lang} onLang={onLang} />
         </Box>
-        <Typography sx={{ fontSize: 15, color: c.label, mb: 2.5, lineHeight: 1.6 }}>{t.intro}</Typography>
+        <Typography sx={{ fontSize: 15, color: c.label, mb: 2.5, lineHeight: 1.6 }}>{t.intro(state)}</Typography>
         <Section title={t.planTitle}>
           <Bullets items={[t.tickets(state), t.time(state), t.atOnce(state)]} />
         </Section>
@@ -233,8 +238,9 @@ export function FinishedScreen({ state, lang, onLang }) {
 }
 
 // Before the assessment, when no practice customer is open: take the tour, or try a practice customer.
-export function PracticePanel({ state, tourDone, busy, lang, onLang, onTour, onPractice, onInstructions }) {
+export function PracticePanel({ state, tourDone, busy, lang, onLang, onTour, onPractice, onInstructions, onStart }) {
   const t = guideText(lang);
+  const [confirm, setConfirm] = useState(false);
   return (
     <Box dir={lang === 'ar' ? 'rtl' : 'ltr'} sx={{ flex: 1, display: 'grid', placeItems: 'center', p: 2, overflowY: 'auto' }}>
       <Box sx={{ textAlign: 'center', maxWidth: 500 }}>
@@ -243,14 +249,35 @@ export function PracticePanel({ state, tourDone, busy, lang, onLang, onTour, onP
         <Typography sx={{ color: c.label, fontSize: 14.5, mt: 0.75, mb: 2.25, lineHeight: 1.6 }}>{tourDone ? t.practiceBody : t.practiceTour}</Typography>
         <Box sx={{ display: 'flex', gap: 1.25, justifyContent: 'center', flexWrap: 'wrap', mb: 2 }}>
           {tourDone ? (
-            <Button variant="contained" disabled={busy} onClick={onPractice} startIcon={busy ? <CircularProgress size={16} color="inherit" /> : null} sx={{ bgcolor: c.dark, px: 2.5, py: 1, '&:hover': { bgcolor: '#000' } }}>{t.practiceButton}</Button>
+            <Button variant="outlined" disabled={busy} onClick={onPractice} startIcon={busy ? <CircularProgress size={16} color="inherit" /> : null} sx={{ color: c.text, borderColor: c.line, px: 2.5, py: 1 }}>{t.practiceButton}</Button>
           ) : (
             <Button variant="contained" onClick={onTour} sx={{ bgcolor: c.dark, px: 2.5, py: 1, '&:hover': { bgcolor: '#000' } }}>{t.tourButton}</Button>
           )}
           <Button variant="outlined" onClick={onInstructions} sx={{ color: c.text, borderColor: c.line, px: 2.5, py: 1 }}>{t.instructions}</Button>
         </Box>
+        {/* The main way forward once the tour is done: practice is optional, the assessment is not. */}
+        {tourDone && onStart && (
+          <Box sx={{ border: `1px solid ${c.line}`, borderRadius: 3, p: 2, mb: 2, bgcolor: c.soft }}>
+            <Typography sx={{ fontSize: 14.5, mb: 1.25, lineHeight: 1.6 }}>{t.practiceReady}</Typography>
+            <Button variant="contained" size="large" disabled={busy} onClick={() => setConfirm(true)} sx={{ bgcolor: c.dark, px: 3, '&:hover': { bgcolor: '#000' } }}>{t.start}</Button>
+          </Box>
+        )}
         <LangSwitch lang={lang} onLang={onLang} />
       </Box>
+      <StartDialog open={confirm} state={state} lang={lang} busy={busy} onCancel={() => setConfirm(false)} onStart={() => { setConfirm(false); onStart(); }} />
+    </Box>
+  );
+}
+
+// Above a practice ticket: a reminder that it does not count, with the way to start.
+export function PracticeBar({ state, lang, busy, onStart }) {
+  const t = guideText(lang);
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <Box dir={lang === 'ar' ? 'rtl' : 'ltr'} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', px: 2, py: 1, bgcolor: c.orangeBg, color: c.text, borderBottom: `1px solid ${c.line}`, flex: 'none' }}>
+      <Typography sx={{ fontSize: 14, flex: 1, minWidth: 220 }}>{t.practiceNote}</Typography>
+      <Button size="small" variant="contained" disabled={busy} onClick={() => setConfirm(true)} sx={{ bgcolor: c.dark, whiteSpace: 'nowrap', '&:hover': { bgcolor: '#000' } }}>{t.start}</Button>
+      <StartDialog open={confirm} state={state} lang={lang} busy={busy} onCancel={() => setConfirm(false)} onStart={() => { setConfirm(false); onStart(); }} />
     </Box>
   );
 }

@@ -29,10 +29,12 @@ import ExpandMore from '@mui/icons-material/ExpandMore';
 import ChevronRight from '@mui/icons-material/ChevronRight';
 import LinkOutlined from '@mui/icons-material/LinkOutlined';
 import LanguageOutlined from '@mui/icons-material/LanguageOutlined';
+import PublicOutlined from '@mui/icons-material/PublicOutlined';
 import LogoutOutlined from '@mui/icons-material/LogoutOutlined';
 import InfoOutlined from '@mui/icons-material/InfoOutlined';
 import ArticleOutlined from '@mui/icons-material/ArticleOutlined';
 import { api } from '../api.js';
+import { REGION_OPTIONS, marketFor, normRegion, regionLabel } from '../crm/common.jsx';
 
 const GREEN = '#4CAF50';
 const HEAD_PURPLE = '#7B3FA0';
@@ -41,12 +43,12 @@ const STRINGS = {
   en: {
     current: 'ENG', logout: 'LOGOUT', noResults: 'No articles match that search.', toc: 'Table of contents', categories: 'Categories', related: 'Related articles',
     searchIn: 'Search in this article...', copy: 'Copy Article Link', copied: 'Copied', byline: 'Training version by the CX Training team', home: 'Home',
-    banner: 'Training version. Fees, day counts and time frames in this guide are fictional and for practice only.', heading: 'Pay Later, Saudi Arabia', notFound: 'Category not found.', sep: '>',
+    banner: 'Training version. Fees, day counts and time frames in this guide are fictional and for practice only.', heading: (country) => `Pay Later, ${country}`, notFound: 'Category not found.', sep: '>',
   },
   ar: {
     current: 'العربية', logout: 'تسجيل الخروج', noResults: 'لا توجد مقالات تطابق هذا البحث.', toc: 'جدول المحتويات', categories: 'التصنيفات', related: 'مقالات ذات صلة',
     searchIn: 'ابحث في هذه المقالة...', copy: 'نسخ رابط المقالة', copied: 'تم النسخ', byline: 'نسخة تدريبية من فريق تدريب خدمة العملاء', home: 'الرئيسية',
-    banner: 'نسخة تدريبية. الرسوم وعدد الأيام والمدد في هذا الدليل غير حقيقية وللتدريب فقط.', heading: 'الدفع لاحقًا، المملكة العربية السعودية', notFound: 'التصنيف غير موجود.', sep: '<',
+    banner: 'نسخة تدريبية. الرسوم وعدد الأيام والمدد في هذا الدليل غير حقيقية وللتدريب فقط.', heading: (country) => `الدفع لاحقًا، ${country}`, notFound: 'التصنيف غير موجود.', sep: '<',
   },
 };
 const ASK = {
@@ -63,6 +65,7 @@ const ASK = {
 // Ask the Knowledge Hub: a short AI answer from the articles, with links to them.
 function AskKb() {
   const lang = useContext(LangContext);
+  const withRegion = useContext(RegionContext);
   const s = ASK[lang];
   const nav = useNavigate();
   const [open, setOpen] = useState(false);
@@ -77,7 +80,7 @@ function AskKb() {
     setError('');
     setAnswer(null);
     try {
-      setAnswer(await api.post('/api/kb/ask', { q: q.trim(), lang }));
+      setAnswer(await api.post(withRegion('/api/kb/ask'), { q: q.trim(), lang }));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -136,6 +139,16 @@ function AskKb() {
 
 const LangContext = createContext('en');
 const useStrings = () => STRINGS[useContext(LangContext)];
+// Adds the region an admin picked to a KB request. Candidates always get their own region's KB, so
+// for them this leaves the URL as it is.
+const RegionContext = createContext((url) => url);
+const regionAdder = (region) => (url) => (region ? `${url}${url.includes('?') ? '&' : '?'}region=${region}` : url);
+
+// An admin can open a KB link for another region, for example from a ticket's evaluation.
+function readUrlRegion() {
+  const r = new URLSearchParams(window.location.search).get('region');
+  return r ? normRegion(r) : null;
+}
 
 function readSavedLang() {
   const fromUrl = new URLSearchParams(window.location.search).get('lang');
@@ -235,11 +248,13 @@ function KbAccordion({ b, mark, expandAll }) {
   );
 }
 
-function Header({ onSignOut, onLang, assistant }) {
+function Header({ onSignOut, onLang, assistant, region, onRegion }) {
   const nav = useNavigate();
   const lang = useContext(LangContext);
+  const withRegion = useContext(RegionContext);
   const t = STRINGS[lang];
   const [langMenu, setLangMenu] = useState(null);
+  const [regionMenu, setRegionMenu] = useState(null);
   const [q, setQ] = useState('');
   const [results, setResults] = useState(null);
   const [error, setError] = useState('');
@@ -251,7 +266,7 @@ function Header({ onSignOut, onLang, assistant }) {
     const term = q.trim();
     if (!term) return setResults(null);
     try {
-      const d = await api.get(`/api/kb/search?q=${encodeURIComponent(term)}&lang=${lang}`);
+      const d = await api.get(withRegion(`/api/kb/search?q=${encodeURIComponent(term)}&lang=${lang}`));
       setResults(d.results);
     } catch (err) {
       setResults(null);
@@ -278,6 +293,19 @@ function Header({ onSignOut, onLang, assistant }) {
             <MenuItem selected={lang === 'ar'} onClick={() => { setLangMenu(null); onLang('ar'); }}>العربية</MenuItem>
             <MenuItem selected={lang === 'en'} onClick={() => { setLangMenu(null); onLang('en'); }}>English (US)</MenuItem>
           </Menu>
+          {/* Admins only: read the KB of either region. Candidates always see their own. */}
+          {onRegion && (
+            <>
+              <Button onClick={(e) => setRegionMenu(e.currentTarget)} aria-label="Change region" sx={{ color: '#000', fontWeight: 400, p: 0, minWidth: 0, gap: 0.5, whiteSpace: 'nowrap' }}>
+                <PublicOutlined sx={{ fontSize: 17 }} /> {regionLabel(region)}
+              </Button>
+              <Menu anchorEl={regionMenu} open={Boolean(regionMenu)} onClose={() => setRegionMenu(null)}>
+                {REGION_OPTIONS.map(([v, l]) => (
+                  <MenuItem key={v} selected={normRegion(region) === v} onClick={() => { setRegionMenu(null); onRegion(v); }}>{l}</MenuItem>
+                ))}
+              </Menu>
+            </>
+          )}
           <Button onClick={onSignOut} sx={{ color: '#000', fontWeight: 400, p: 0, minWidth: 0, gap: 0.5 }}><LogoutOutlined sx={{ fontSize: 17 }} /> {t.logout}</Button>
         </Box>
       </Box>
@@ -372,9 +400,10 @@ function TrainingBanner() {
   );
 }
 
-function ArticlePage({ tree }) {
+function ArticlePage({ tree, region }) {
   const { slug } = useParams();
   const lang = useContext(LangContext);
+  const withRegion = useContext(RegionContext);
   const t = STRINGS[lang];
   const [article, setArticle] = useState(null);
   const [error, setError] = useState('');
@@ -387,10 +416,10 @@ function ArticlePage({ tree }) {
     setArticle(null);
     setError('');
     setInArticle('');
-    api.get(`/api/kb/articles/${slug}?lang=${lang}`).then((d) => live && setArticle(d.article)).catch((e) => live && setError(e.message));
+    api.get(withRegion(`/api/kb/articles/${slug}?lang=${lang}`)).then((d) => live && setArticle(d.article)).catch((e) => live && setError(e.message));
     window.scrollTo(0, 0);
     return () => { live = false; };
-  }, [slug, lang]);
+  }, [slug, lang, withRegion]);
 
   const toc = useMemo(() => (article ? article.blocks.filter((b) => b.t === 'h').map((b) => b.text) : []), [article]);
   const term = inArticle.trim();
@@ -401,11 +430,11 @@ function ArticlePage({ tree }) {
       document.querySelector('[data-kb-hit]')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       if (logged.current !== `${slug}|${term}`) {
         logged.current = `${slug}|${term}`;
-        api.post('/api/kb/article-search', { q: term, slug }).catch(() => {});
+        api.post(withRegion('/api/kb/article-search'), { q: term, slug }).catch(() => {});
       }
     }, 500);
     return () => clearTimeout(timer);
-  }, [term, slug]);
+  }, [term, slug, withRegion]);
 
   if (error) return <Alert severity="error" sx={{ m: 3 }}>{error}</Alert>;
   if (!article) return <Box sx={{ display: 'grid', placeItems: 'center', p: 8 }}><CircularProgress /></Box>;
@@ -442,7 +471,7 @@ function ArticlePage({ tree }) {
           <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 2 }}>
             <Button
               startIcon={<LinkOutlined sx={{ fontSize: 16 }} />}
-              onClick={() => { navigator.clipboard?.writeText(`${window.location.origin}${window.location.pathname}?lang=${lang}`); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
+              onClick={() => { navigator.clipboard?.writeText(`${window.location.origin}${window.location.pathname}?lang=${lang}${region ? `&region=${region}` : ''}`); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
               sx={{ bgcolor: '#F0F0F0', color: '#000', borderRadius: 5, px: 1.75, fontWeight: 500, fontSize: 13.5, border: '1px solid #DDD' }}
             >
               {copied ? t.copied : t.copy}
@@ -488,13 +517,21 @@ function CategoryPage({ tree }) {
   );
 }
 
+// The heading names the market of the KB on screen, as the server sends it.
+function kbCountry(tree, lang) {
+  const fallback = marketFor(tree?.region);
+  const m = tree?.market ?? {};
+  return lang === 'ar' ? (m.countryAr ?? fallback.countryAr) : (m.country ?? fallback.country);
+}
+
 function HomePage({ tree }) {
   const t = useStrings();
+  const lang = useContext(LangContext);
   if (!tree) return <Box sx={{ display: 'grid', placeItems: 'center', p: 8 }}><CircularProgress /></Box>;
   return (
     <Box sx={{ maxWidth: 1100, mx: 'auto', p: 3.5 }}>
       <TrainingBanner />
-      <Typography sx={{ fontWeight: 700, fontSize: 20, mb: 2 }}>{t.heading}</Typography>
+      <Typography sx={{ fontWeight: 700, fontSize: 20, mb: 2 }}>{t.heading(kbCountry(tree, lang))}</Typography>
       <Box data-tour="kb-categories" sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 2 }}>
         {tree.categories.map((cat) => (
           <Box key={cat.slug} sx={{ border: '1px solid #DDD', borderRadius: 3, p: 2.25 }}>
@@ -514,32 +551,47 @@ export default function Kb({ user, onSignedOut }) {
   const [tree, setTree] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [lang, setLang] = useState(readSavedLang);
+  const isAdmin = user?.role === 'admin';
+  // null: the person's own region, which is the only one a candidate can read.
+  const [region, setRegion] = useState(() => (isAdmin ? readUrlRegion() : null));
+  const withRegion = useMemo(() => regionAdder(isAdmin ? region : null), [isAdmin, region]);
   useEffect(() => {
-    api.get(`/api/kb?lang=${lang}`).then(setTree).catch((e) => setLoadError(e.message));
+    // An answer for a language or region no longer picked is dropped.
+    let live = true;
+    api.get(withRegion(`/api/kb?lang=${lang}`)).then((d) => live && setTree(d)).catch((e) => live && setLoadError(e.message));
     try {
       window.localStorage.setItem('kbLang', lang);
     } catch {
       /* Only a convenience: the page still works without saved language. */
     }
-  }, [lang]);
+    return () => { live = false; };
+  }, [lang, withRegion]);
   const signOut = async () => {
     await api.post('/api/auth/logout').catch(() => {});
     onSignedOut();
   };
   return (
     <LangContext.Provider value={lang}>
+    <RegionContext.Provider value={withRegion}>
     <Box dir={lang === 'ar' ? 'rtl' : 'ltr'} lang={lang} sx={{ minHeight: '100vh', bgcolor: '#fff', color: '#000', '& a': { cursor: 'pointer' } }}>
-      <Header onSignOut={signOut} onLang={setLang} assistant={Boolean(tree?.assistant)} />
+      <Header
+        onSignOut={signOut}
+        onLang={setLang}
+        assistant={Boolean(tree?.assistant)}
+        region={region ?? tree?.region}
+        onRegion={isAdmin ? setRegion : null}
+      />
       {loadError && <Alert severity="error" sx={{ m: 3 }}>{loadError}</Alert>}
       <Routes>
         <Route index element={<HomePage tree={tree} />} />
         <Route path="category/:slug" element={<CategoryPage tree={tree} />} />
-        <Route path="article/:slug" element={<ArticlePage tree={tree} />} />
+        <Route path="article/:slug" element={<ArticlePage tree={tree} region={isAdmin ? region : null} />} />
         <Route path="*" element={<Navigate to="/kb" replace />} />
       </Routes>
       <TourHost page="kb" steps={kbTour(lang, { assistant: Boolean(tree?.assistant) })} ready={Boolean(tree)} isAdmin={user?.role === 'admin'} lang={lang} />
 
     </Box>
+    </RegionContext.Provider>
     </LangContext.Provider>
   );
 }

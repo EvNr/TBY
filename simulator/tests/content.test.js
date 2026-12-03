@@ -11,7 +11,7 @@ process.env.TBY_DATA_DIR = dir;
 process.env.AI_PROVIDER = 'mock';
 
 const { appView } = await import('../server/customer.js');
-const { SCENARIOS, createCustomer } = await import('../content/scenarios.js');
+const { SCENARIOS, createCustomer, scenariosFor } = await import('../content/scenarios.js');
 const { makeKit, MERCHANTS, receiptTotal } = await import('../content/kit.js');
 const { ARTICLES } = await import('../content/articles.js');
 const { ARTICLES_AR } = await import('../content/articles.ar.js');
@@ -24,7 +24,8 @@ const open = (p) => p.installments.filter((i) => i.status !== 'PAID' && i.status
 const sum = (list) => r2(list.reduce((s, i) => s + i.amount, 0));
 
 // Every scenario, built in both languages.
-const built = SCENARIOS.flatMap((s) => ['en', 'ar'].map((lang) => ({ s, lang, c: createCustomer({ scenarioId: s.id, lang }) })));
+// Every scenario of both regions, in both languages.
+const built = ['SA', 'GENERAL'].flatMap((region) => scenariosFor(region).flatMap((s) => ['en', 'ar'].map((lang) => ({ s, lang, region, c: createCustomer({ scenarioId: s.id, lang, region }) }))));
 
 test('receipts add up, installments add up to the order total, and Total owed equals the unpaid installments', () => {
   for (const { s, lang, c } of built) {

@@ -1,9 +1,11 @@
 // kit.js: fictional merchants, personas and the account builder every scenario uses.
 //
-// Every person, merchant, phone, email, ID and amount here is made up.
+// Every person, merchant, phone, email, ID and amount here is made up. The account follows the
+// candidate's region (content/regions.js): currency, phone, ID, cards and people.
 
 import { randomBytes, randomInt } from 'node:crypto';
-import { TRAINING as T, serviceFee } from './training-config.js';
+import { serviceFee, trainingFor } from './training-config.js';
+import { REGIONS, normRegion } from './regions.js';
 
 export const DAY = 86400000;
 export const pick = (arr) => arr[randomInt(arr.length)];
@@ -13,6 +15,21 @@ export const round2 = (n) => Math.round(n * 100) / 100;
 // Receipt total = order + charges + processing fee (with VAT, charged with payment 1) + shipping, minus refunds and amounts deducted from the purchase.
 // Matches the rows the order tab shows, so the receipt always adds up.
 export const receiptTotal = (r) => round2(r.orderTotal + r.collectionCharges + r.processingFee + r.shippingFee - r.refundedCard - r.refundedWallet - r.deductedFromPurchase);
+
+// The region values a scenario needs while it builds or writes its texts. Texts run again later
+// with the stored ctx, so they call rx(c) and get the ticket's own region (old tickets: Saudi).
+// cur(12) is "12.00 AED"; curAr(12) is "12.00 درهم".
+export function rx(c) {
+  const region = normRegion(c?.region);
+  const R = REGIONS[region];
+  return {
+    region,
+    R,
+    T: trainingFor(region),
+    cur: (n) => `${money(n)} ${R.currency}`,
+    curAr: (n) => `${money(n)} ${R.currencyAr}`,
+  };
+}
 
 export const MERCHANTS = {
   najma: { name: 'Najma Fashion', initial: 'N', disputable: true, blacklisted: false },
@@ -25,22 +42,15 @@ export const MERCHANTS = {
   lamsa: { name: 'Lamsa Home', initial: 'L', disputable: true, blacklisted: true },
 };
 
-// arFirst and arLast are how an Arabic-speaking customer would write the name, so a draft where the
-// customer introduces themselves in Arabic is caught too (see ownNames in server/customer.js).
-export const PERSONAS = [
-  { first: 'Layan', middle: 'Khalid', last: 'Alharbi', g: 'Female', arFirst: 'ليان', arLast: 'الحربي' },
-  { first: 'Turki', middle: 'Saad', last: 'Alotaibi', g: 'Male', arFirst: 'تركي', arLast: 'العتيبي' },
-  { first: 'Reem', middle: 'Fahad', last: 'Alqahtani', g: 'Female', arFirst: 'ريم', arLast: 'القحطاني' },
-  { first: 'Majed', middle: 'Nasser', last: 'Alghamdi', g: 'Male', arFirst: 'ماجد', arLast: 'الغامدي' },
-  { first: 'Hessa', middle: 'Omar', last: 'Alshehri', g: 'Female', arFirst: 'حصة', arLast: 'الشهري' },
-  { first: 'Bandar', middle: 'Ali', last: 'Aldosari', g: 'Male', arFirst: 'بندر', arLast: 'الدوسري' },
-  { first: 'Jawaher', middle: 'Saleh', last: 'Alzahrani', g: 'Female', arFirst: 'جواهر', arLast: 'الزهراني' },
-  { first: 'Rakan', middle: 'Abdullah', last: 'Almutairi', g: 'Male', arFirst: 'راكان', arLast: 'المطيري' },
-  { first: 'Shahad', middle: 'Yousef', last: 'Alanazi', g: 'Female', arFirst: 'شهد', arLast: 'العنزي' },
-  { first: 'Waleed', middle: 'Hamad', last: 'Alsubaie', g: 'Male', arFirst: 'وليد', arLast: 'السبيعي' },
-];
+// The people of each region live in content/regions.js. arFirst and arLast are how an
+// Arabic-speaking customer would write the name, so a draft where the customer introduces themselves
+// in Arabic is caught too (see ownNames in server/customer.js). PERSONAS: every person of every
+// region, for that check.
+export const personasFor = (region) => REGIONS[normRegion(region)].personas;
+export const PERSONAS = Object.values(REGIONS).flatMap((r) => r.personas);
 
-export function makeKit(lang, gender) {
+export function makeKit(lang, gender, region = 'SA') {
+  const { region: reg, R, T, cur, curAr } = rx({ region });
   const now = Date.now();
   const iso = (daysAgo, hour = 13, min = 20) => {
     const d = new Date(now - daysAgo * DAY);
@@ -63,12 +73,12 @@ export function makeKit(lang, gender) {
   });
 
   // Build a Pay in 4 purchase with a monthly schedule and matching payment events.
-  function pay4({ merchant, total, startDaysAgo, paid = 1, overdueN = null, status, merchantStatus = 'Captured', historicalOverdue = 0, card = '8921', shipping = 0, allowEarly = false, dispute = null }) {
+  function pay4({ merchant, total, startDaysAgo, paid = 1, overdueN = null, status, merchantStatus = 'Captured', historicalOverdue = 0, card = R.cards.primary.last4, shipping = 0, allowEarly = false, dispute = null }) {
     // The KB pre-check for a dispute says the customer is not overdue.
     if (dispute === 'Active' && overdueN) throw new Error(`${merchant.name}: an active dispute cannot have an overdue installment`);
     const id = `${hex(8)}-${hex(4)}-${hex(12)}`;
     const each = Math.round((total / T.product.payments) * 100) / 100;
-    const fee = serviceFee(total);
+    const fee = serviceFee(total, T);
     const installments = [];
     const events = [];
     for (let n = 1; n <= T.product.payments; n++) {
@@ -93,7 +103,8 @@ export function makeKit(lang, gender) {
               ['Initiator', n === 1 ? 'Customer' : 'System'],
               ['Card', `•••• ${card}`],
               ['RRN', `${randomInt(100000000000, 999999999999)}`],
-              ...(n === 1 ? [['Service fee with VAT, charged with this payment', `${fee.total.toFixed(2)} SAR`]] : []),
+              // Only where the market charges a service fee.
+              ...(n === 1 && fee.total > 0 ? [['Service fee with VAT, charged with this payment', cur(fee.total)]] : []),
             ],
           }),
         );
@@ -156,26 +167,29 @@ export function makeKit(lang, gender) {
       id: `${hex(8)}-${hex(4)}-${hex(12)}`,
       name,
       email,
-      phone: `+96650000${tail}`,
-      country: 'Saudi Arabia',
-      nationality: 'SAU',
+      phone: `${R.phonePrefix}${tail}`,
+      country: R.country,
+      nationality: persona.nat ?? R.iso3,
       language: lang === 'ar' ? 'Arabic' : 'English',
       languageCode: lang === 'ar' ? 'ara' : 'eng',
       password: 'Enabled',
       emailVerifiedAt: iso(430),
+      // The customer's ID: a National ID or Iqama in Saudi Arabia, an Emirates ID in the UAE. The
+      // phone-to-ID check (Tahaquq) exists only where the region has one.
       nationalId: {
-        masked: `1XXXXXX${randomInt(100, 999)}`,
+        label: R.idShort,
+        masked: R.idMask(randomInt(100, 999)),
         expires: iso(-700),
         gender: persona.g,
         dob: iso(10500),
-        tahaquq: 'SUCCESS',
+        ...(R.phoneIdCheck ? { tahaquq: 'SUCCESS' } : {}),
       },
       registeredAt: iso(432),
       restrictions: [],
       collections: { currentOverdue: 0, historicalOverdue: 0, lastCall: '—', overdueAmount: 0, collectionCharge: 0, legalFee: 0, principal: 0, totalOwed: 0 },
       paymentMethods: [
-        { brand: 'mada', last4: '8921', expires: '10/29', isDefault: true },
-        { brand: 'Visa', last4: '4412', expires: '03/28', isDefault: false },
+        { ...R.cards.primary, isDefault: true },
+        { ...R.cards.secondary, isDefault: false },
       ],
       wallet: { balance: 0, pending: 0 },
     };
@@ -191,6 +205,8 @@ export function makeKit(lang, gender) {
       nationalId: { ...base.nationalId, ...(patch.nationalId ?? {}) },
     };
     return {
+      // What the CRM screens need to show this account in its own market: currency, time zone, ID name.
+      market: { region: reg, country: R.country, currency: R.currency, currencyAr: R.currencyAr, tz: R.tz, idName: R.idShort, phoneIdCheck: R.phoneIdCheck },
       customer,
       purchases,
       events: [...events, ...notif, ...identity].sort((a, b) => b.ts.localeCompare(a.ts)),
@@ -198,7 +214,7 @@ export function makeKit(lang, gender) {
     };
   }
 
-  return { iso, ev, pay4, account, lang, gender };
+  return { iso, ev, pay4, account, lang, gender, region: reg, R, T, cur, curAr };
 }
 
 export function prevTicket(k, daysAgo, status, en, ar, arF) {
