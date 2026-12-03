@@ -12,7 +12,7 @@ import {
 import {
   addAgentMessage, clientTicket, createTicket, dismissTicket, extensionReasons, finishTicket, listOpenTickets,
   logClientActivity, logServerActivity, myGradedTicket, myResults, ownedTicket, runProcedure, setStage, traineeResults, adminTicket,
-  regradeTicket, adminTicketList, reviewTicket, addReviewComment, deleteReviewComment,
+  regradeTicket, scorePracticeTicket, adminTicketList, reviewTicket, addReviewComment, deleteReviewComment,
   demoTicket, manualAssessment, saveManualAssessment, calibrationReport, tourState, kbTicketFor, logKbAsk,
   startAssessment, createPractice, expireDueAssessments,
 } from './tickets.js';
@@ -329,8 +329,9 @@ export function buildApp() {
               (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.practice=0 AND t.status NOT IN ('creating','queued') AND t.ctx_json NOT LIKE '%"handover":%') AS "itemTickets",
               (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.practice=0 AND t.status IN ('open','creating')) AS "openTickets",
               (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.practice=1 AND t.status<>'creating') AS "practiceTickets",
-              (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL) AS graded,
-              (SELECT ROUND(AVG(t.score)) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL) AS "avgScore",
+              (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.practice=1 AND t.score IS NOT NULL) AS "practiceScored",
+              (SELECT COUNT(*) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL AND (t.practice=0 OR u.assessment_started_at IS NULL)) AS graded,
+              (SELECT ROUND(AVG(t.score)) FROM tickets t WHERE t.user_id=u.id AND t.score IS NOT NULL AND (t.practice=0 OR u.assessment_started_at IS NULL)) AS "avgScore",
               (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.expires_at>?) AS "signedIn"
        FROM users u LEFT JOIN assessments a ON a.id=u.assessment_id WHERE u.role='trainee' ORDER BY u.id DESC`,
       nowIso(),
@@ -344,10 +345,13 @@ export function buildApp() {
         // An assessment counts its own tickets; handovers come on top of them.
         const received = r.assessmentId ? Number(r.itemTickets) : Number(r.tickets);
         const done = items !== null && received >= items && Number(r.openTickets) === 0;
-        // not_started, practice_only (handled practice customers but never pressed Start), in_progress,
-        // time_up or finished.
-        const progress = !r.startedAt ? (Number(r.practiceTickets) > 0 ? 'practice_only' : 'not_started') : timeUp ? 'time_up' : done ? 'finished' : 'in_progress';
-        return { ...r, region: normRegion(r.region), practiceTickets: Number(r.practiceTickets ?? 0), kbAsks: Number(r.kbAsks ?? 0), assessmentTickets: items, assessmentReceived: r.assessmentId ? received : null, progress };
+        // not_started, practice_only (handled practice customers but never pressed Start),
+        // practice_scored (an admin scored some of them), in_progress, time_up or finished. Once the
+        // candidate starts, practice scores leave the average: the assessment tickets are what counts.
+        const progress = !r.startedAt
+          ? (Number(r.practiceScored) > 0 ? 'practice_scored' : Number(r.practiceTickets) > 0 ? 'practice_only' : 'not_started')
+          : timeUp ? 'time_up' : done ? 'finished' : 'in_progress';
+        return { ...r, region: normRegion(r.region), practiceTickets: Number(r.practiceTickets ?? 0), practiceScored: Number(r.practiceScored ?? 0), kbAsks: Number(r.kbAsks ?? 0), assessmentTickets: items, assessmentReceived: r.assessmentId ? received : null, progress };
       })),
     });
   });
@@ -467,6 +471,13 @@ export function buildApp() {
   app.post('/api/admin/review/:ref/comments/:cid/delete', admin, async (req, res) => {
     if (!refOk(req.params.ref) || !/^\d{1,15}$/.test(req.params.cid)) return res.status(404).json({ error: 'Not found.' });
     send(res, await deleteReviewComment(req.params.ref, req.params.cid));
+  });
+  // Score a practice customer of a candidate who never started the assessment.
+  app.post('/api/admin/tickets/:id/score-practice', admin, async (req, res) => {
+    if (!/^\d{1,15}$/.test(req.params.id)) return res.status(404).json({ error: 'Not found.' });
+    const r = await scorePracticeTicket(req.params.id, req.user);
+    if (r.error) return send(res, r);
+    res.json({ ticket: await adminTicket(req.params.id) });
   });
   app.post('/api/admin/tickets/:id/regrade', admin, async (req, res) => {
     const r = await regradeTicket(req.params.id, req.user);

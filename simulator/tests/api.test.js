@@ -1531,17 +1531,25 @@ test('candidates practise untimed first: the practice customer is never graded o
     const done = await db.get('SELECT status, evaluation_json FROM tickets WHERE id=?', p.body.ticket.id);
     assert.equal(done.status, 'archived');
     assert.equal(done.evaluation_json, null);
-    const second = (await t.post('/api/practice')).body.ticket;
-    // Starting puts the open practice ticket away, and no more practice is possible.
-    await takeTour(t);
-    assert.equal((await db.get('SELECT status FROM tickets WHERE id=?', second.id)).status, 'archived');
-    assert.equal((await t.post('/api/practice')).status, 409);
+    // One practice customer only: after it, the screen offers only Start.
+    assert.equal((await t.get('/api/tickets')).body.assessment.practiceLeft, 0);
+    assert.equal((await t.post('/api/practice')).status, 429);
+    let second;
+    await withConfig('assessment', { maxPracticeTickets: 2 }, async () => {
+      second = (await t.post('/api/practice')).body.ticket;
+      // Starting puts the open practice ticket away, and no more practice is possible.
+      await takeTour(t);
+      assert.equal((await db.get('SELECT status FROM tickets WHERE id=?', second.id)).status, 'archived');
+      assert.equal((await t.post('/api/practice')).status, 409);
+      assert.equal((await t.get('/api/tickets')).body.assessment.practiceLeft, 0);
+    });
     // The admin sees the candidate's practice tickets, marked as practice and never scored, but they
     // are not part of the assessment's tickets.
     const results = (await a.get(`/api/admin/trainees/${id}/results`)).body.results;
     for (const pid of [second.id, p.body.ticket.id]) {
       const row = results.find((r) => r.id === pid);
       assert.equal(row?.practice, true);
+      assert.equal(row.practiceScored, false);
       assert.equal(row.score, null);
     }
     assert.ok(!(await a.get('/api/admin/tickets')).body.tickets.some((r) => r.id === second.id));
@@ -1823,6 +1831,113 @@ test('a candidate who only practised shows as "Practice only" with their practic
     assert.equal(row.practiceTickets, 1);
     assert.equal(row.tickets, 0);
   });
+});
+
+test('an admin can score a closed practice customer of a candidate who never started, once', async () => {
+  await withConfig('assignment', { enabled: true }, async () => {
+    const a = await adminClient();
+    const { t, cred } = await newTrainee('Practice Scored');
+    const id = await userIdOf(cred.username);
+    await t.post('/api/tour/crm/seen');
+    await t.post('/api/tour/crm/done');
+    assert.equal((await t.get('/api/tickets')).body.assessment.practiceLeft, 1);
+    const p = (await t.post('/api/practice', { lang: 'en' })).body.ticket;
+    await t.post(`/api/tickets/${p.id}/messages`, { text: 'Hello, Pay in 4 splits the price into 4 equal payments.' });
+    await t.post(`/api/tickets/${p.id}/finish`, { stage: 'RE' });
+    // Only admins score.
+    assert.notEqual((await t.post(`/api/admin/tickets/${p.id}/score-practice`)).status, 200);
+    const r = await a.post(`/api/admin/tickets/${p.id}/score-practice`);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    await waitFor(async () => (await a.get(`/api/admin/tickets/${p.id}`)).body.ticket.status === 'graded');
+    const stored = await db.get('SELECT practice, score FROM tickets WHERE id=?', p.id);
+    assert.equal(Number(stored.practice), 1, 'it stays a practice ticket');
+    assert.notEqual(stored.score, null);
+    assert.equal((await a.post(`/api/admin/tickets/${p.id}/score-practice`)).status, 409, 'only once');
+    const row = (await a.get(`/api/admin/trainees/${id}/results`)).body.results.find((x) => x.id === p.id);
+    assert.equal(row.practice, true);
+    assert.equal(row.practiceScored, true);
+    assert.notEqual(row.score, null);
+    const tr = (await a.get('/api/admin/trainees')).body.trainees.find((x) => x.id === id);
+    assert.equal(tr.progress, 'practice_scored');
+    assert.equal(tr.practiceScored, 1);
+    assert.equal(tr.tickets, 0, 'nothing counts as received');
+    assert.ok((await a.get('/api/admin/tickets')).body.tickets.some((x) => x.id === p.id));
+    assert.equal(tr.graded, 1);
+    assert.equal(Number(tr.avgScore), Number(stored.score));
+    // The candidate never sees it, and can still start the assessment. Then the assessment is what
+    // counts: the practice score leaves the average.
+    assert.equal((await t.get('/api/tickets')).body.tickets.length, 0);
+    assert.equal((await t.post('/api/assessment/start')).status, 200);
+    const after = (await a.get('/api/admin/trainees')).body.trainees.find((x) => x.id === id);
+    assert.equal(after.graded, 0);
+    assert.equal(after.avgScore, null);
+  });
+});
+
+test('a practice customer the candidate left open can be scored, but not once they have started', async () => {
+  await withConfig('assignment', { enabled: true }, async () => {
+    const a = await adminClient();
+    const { t } = await newTrainee('Practice Left Open');
+    await t.post('/api/tour/crm/seen');
+    await t.post('/api/tour/crm/done');
+    const p = (await t.post('/api/practice', { lang: 'en' })).body.ticket;
+    await t.post(`/api/tickets/${p.id}/messages`, { text: 'Hello, Pay in 4 splits the price into 4 equal payments.' });
+    // Left open: scoring closes it as it stands.
+    assert.equal((await a.post(`/api/admin/tickets/${p.id}/score-practice`)).status, 200);
+    await waitFor(async () => (await a.get(`/api/admin/tickets/${p.id}`)).body.ticket.status === 'graded');
+    assert.ok(!(await t.get('/api/tickets')).body.tickets.some((x) => x.id === p.id));
+    // A candidate who started: their practice customer is not scored.
+    const s = await newTrainee('Practice Then Start');
+    await s.t.post('/api/tour/crm/seen');
+    await s.t.post('/api/tour/crm/done');
+    const q = (await s.t.post('/api/practice', { lang: 'en' })).body.ticket;
+    await s.t.post(`/api/tickets/${q.id}/messages`, { text: 'Hello, how can I help?' });
+    await s.t.post(`/api/tickets/${q.id}/finish`, { stage: 'RE' });
+    assert.equal((await s.t.post('/api/assessment/start')).status, 200);
+    assert.equal((await a.post(`/api/admin/tickets/${q.id}/score-practice`)).status, 409);
+    assert.equal((await db.get('SELECT score FROM tickets WHERE id=?', q.id)).score, null);
+  });
+});
+
+test('a practice customer put away by a region change does not use up the practice allowance', async () => {
+  await withConfig('assignment', { enabled: true }, async () => {
+    const a = await adminClient();
+    const { t, cred } = await newTrainee('Practice Region Move');
+    const id = await userIdOf(cred.username);
+    await t.post('/api/tour/crm/seen');
+    await t.post('/api/tour/crm/done');
+    const p = (await t.post('/api/practice', { lang: 'en' })).body.ticket;
+    await t.post(`/api/tickets/${p.id}/messages`, { text: 'Hello, how can I help?' });
+    assert.equal((await t.get('/api/tickets')).body.assessment.practiceLeft, 0);
+    assert.equal((await a.post(`/api/admin/trainees/${id}/region`, { region: 'GENERAL' })).status, 200);
+    assert.equal((await db.get('SELECT status FROM tickets WHERE id=?', p.id)).status, 'archived');
+    assert.equal((await t.get('/api/tickets')).body.assessment.practiceLeft, 1);
+    // Scoring the put-away ticket does not use up the allowance either.
+    assert.equal((await a.post(`/api/admin/tickets/${p.id}/score-practice`)).status, 200);
+    await waitFor(async () => (await a.get(`/api/admin/tickets/${p.id}`)).body.ticket.status === 'graded');
+    assert.equal((await t.get('/api/tickets')).body.assessment.practiceLeft, 1);
+    const again = await t.post('/api/practice', { lang: 'en' });
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.equal(again.body.ticket.region ?? 'GENERAL', 'GENERAL');
+  });
+});
+
+test('a practice customer with no reply, or a ticket that is not practice, cannot be scored that way', async () => {
+  await withConfig('assignment', { enabled: true }, async () => {
+    const a = await adminClient();
+    const { t } = await newTrainee('Practice Silent');
+    await t.post('/api/tour/crm/seen');
+    await t.post('/api/tour/crm/done');
+    const p = (await t.post('/api/practice', { lang: 'en' })).body.ticket;
+    await t.post(`/api/tickets/${p.id}/finish`, { stage: 'RE' });
+    assert.equal((await a.post(`/api/admin/tickets/${p.id}/score-practice`)).status, 400);
+    const row = (await a.get(`/api/admin/trainees/${await userIdOf((await db.get('SELECT u.username FROM users u JOIN tickets t ON t.user_id=u.id WHERE t.id=?', p.id)).username)}/results`)).body.results.find((x) => x.id === p.id);
+    assert.equal(row.replied, false, 'the admin screen offers no Score it for it');
+  });
+  const a = await adminClient();
+  const real = (await (await newTrainee('Not Practice')).t.post('/api/tickets')).body.ticket;
+  assert.equal((await a.post(`/api/admin/tickets/${real.id}/score-practice`)).status, 409);
+  assert.equal((await a.post('/api/admin/tickets/999999/score-practice')).status, 404);
 });
 
 test('a customer may do simple sums with the amounts they know, but never invent amounts', () => {

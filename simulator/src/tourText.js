@@ -2,16 +2,24 @@
 // opts.assistant: whether "Ask the Knowledge Hub" is on for this person. opts.maxAtOnce: customers at
 // once. opts.simple: the simplified candidate view, which has no Ticket tab and opens on Products.
 // opts.started: the assessment is already running, so the tour does not talk about practice.
+// opts.practiceLeft: practice customers still to come. At 0 the last step points only to Start.
 
 const atOnceEn = (n) => (n === 1 ? 'one customer at a time' : `up to ${n} customers at once`);
 const atOnceAr = (n) => (n === 1 ? 'عميل واحد في كل مرة' : `حتى ${n} عملاء في نفس الوقت`);
 
-export function crmTour(lang, { assistant = false, maxAtOnce = 1, simple = false, started = false } = {}) {
+export function crmTour(lang, { assistant = false, maxAtOnce = 1, simple = false, started = false, practiceLeft = 1 } = {}) {
   const steps = forView(lang === 'ar' ? crmAr(assistant, maxAtOnce) : crmEn(assistant, maxAtOnce), simple);
+  if (!started && practiceLeft === 0) return [...steps.slice(0, -1), { ...steps[steps.length - 1], body: NO_PRACTICE[lang === 'ar' ? 'ar' : 'en'] }];
   if (!started) return steps;
   const s = STARTED[lang === 'ar' ? 'ar' : 'en'];
   return [{ ...steps[0], body: s.welcome(maxAtOnce) }, ...steps.slice(1, -1), { ...steps[steps.length - 1], body: s.end }];
 }
+
+// The last step when the tour is seen again after the practice customer, before the start.
+const NO_PRACTICE = {
+  en: 'Your assessment has not started yet. When you are ready, press "Start the assessment" at the top.',
+  ar: 'تقييمك لم يبدأ بعد. عندما تكون جاهزًا، اضغط "ابدأ التقييم" في الأعلى.',
+};
 
 // The first and last steps when the tour is seen again after the assessment started.
 const STARTED = {

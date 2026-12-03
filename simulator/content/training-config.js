@@ -138,8 +138,9 @@ export const TRAINING = {
     },
     // The customer candidates practise on before they start. It is never timed or graded.
     practiceScenario: 'overview-first-time',
-    // Practice customers a candidate can open before starting.
-    maxPracticeTickets: 3,
+    // Practice customers a candidate can open before starting. One keeps the way in simple: tour,
+    // one practice customer, then a screen that offers only "Start the assessment".
+    maxPracticeTickets: 1,
   },
 
   // Messages the CRM sends on the agent's behalf in chat tickets. They count as agent messages, so

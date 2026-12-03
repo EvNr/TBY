@@ -82,7 +82,7 @@ function build(region) {
         },
         h('How the assessment runs'),
         ul(
-          'Before the assessment starts, you can explore the CRM and the Knowledge Hub. The first CRM tour runs on a sample customer, and after it you can try practice customers. Nothing is timed or scored then.',
+          'Before the assessment starts, you can explore the CRM and the Knowledge Hub. The first CRM tour runs on a sample customer, and after it one practice customer arrives so you can try the CRM. Nothing is timed or scored then.',
           'The assessment starts only when you press **Start the assessment**. Then customers arrive on their own, one at a time unless the assessment says otherwise. If there is a time limit, a timer at the top shows the time left.',
           'When the time runs out, your open tickets are submitted as they are, and no new customers arrive.',
         ),

@@ -101,6 +101,36 @@ export default function EvaluationTab({ ticket, onTicket, retryUrl }) {
       </Box>
     );
   }
+  // Admins only: a practice customer is never scored on its own, but an admin can choose to score it,
+  // for a candidate who handled practice customers instead of starting the assessment.
+  if (!e && retryUrl && ticket.practice && ['archived', 'open'].includes(ticket.status) && !ticket.ownerStarted) {
+    return (
+      <Box sx={{ p: 2, maxWidth: 560 }}>
+        <Alert severity="info" sx={{ mb: 2 }}>
+          {retryError || 'This is a practice customer, so it was not scored. The candidate has not started the assessment, so you can score this conversation as it is, like an assessment ticket. If it is still open, it closes for them. The candidate does not see the score.'}
+        </Alert>
+        <Button
+          variant="contained"
+          disabled={retrying}
+          sx={{ bgcolor: c.dark, '&:hover': { bgcolor: '#000' } }}
+          onClick={async () => {
+            setRetrying(true);
+            setRetryError('');
+            try {
+              const d = await api.post(`/api/admin/tickets/${ticket.id}/score-practice`, {});
+              onTicket(d.ticket);
+            } catch (err) {
+              setRetryError(err.message);
+            } finally {
+              setRetrying(false);
+            }
+          }}
+        >
+          Score this ticket
+        </Button>
+      </Box>
+    );
+  }
   if (!e) return null;
 
   const scoreColor = e.critical ? c.red : e.score >= 75 ? c.green : e.score >= 50 ? c.orange : c.red;

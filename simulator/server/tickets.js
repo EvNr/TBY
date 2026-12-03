@@ -448,7 +448,9 @@ export async function assessmentFor(userId) {
   if (!user || user.role !== 'trainee') return null;
   const state = await candidateState(user);
   // tourDone: the CRM tour's first run is finished, which "Start the assessment" needs.
-  return { ...publicState(state, receivedOf(state, await receivedCounts(userId))), tourDone: (await tourState(userId, 'crm')).done };
+  // practiceLeft: practice customers the candidate can still open. At 0 their screen offers only Start.
+  const practiceLeft = state.startedAt ? 0 : Math.max(0, T.assessment.maxPracticeTickets - (await practiceUsed(userId)));
+  return { ...publicState(state, receivedOf(state, await receivedCounts(userId))), tourDone: (await tourState(userId, 'crm')).done, practiceLeft };
 }
 
 // When the customer's first unanswered message arrived, or null when the agent has the last word.
@@ -595,6 +597,15 @@ export async function startAssessment(user) {
   return { ok: true, assessment: await assessmentFor(user.id) };
 }
 
+// The practice customers that used up a candidate's allowance: one open now, or one the candidate
+// finished (or an admin scored). One still connecting is not counted yet, so the screen never says
+// practice is done before it arrives, and one the system put away (after a region change) is never
+// counted, so the candidate can open another.
+const PRACTICE_USED = "practice=1 AND (status='open' OR finished_at IS NOT NULL)";
+async function practiceUsed(userId) {
+  return Number((await db.get(`SELECT COUNT(*) AS n FROM tickets WHERE user_id=? AND ${PRACTICE_USED}`, userId)).n);
+}
+
 // An untimed practice customer, never graded, for exploring the CRM before the assessment starts.
 export async function createPractice(user, lang) {
   if (user.role !== 'trainee') return { error: 'Only candidates have practice tickets.', status: 403 };
@@ -602,8 +613,7 @@ export async function createPractice(user, lang) {
   if (state.startedAt) return { error: 'The assessment has started, so practice is over.', status: 409 };
   const open = await db.get("SELECT id FROM tickets WHERE user_id=? AND practice=1 AND status IN ('open','creating')", user.id);
   if (open) return { error: 'You already have a practice customer.', status: 409 };
-  const used = await db.get('SELECT COUNT(*) AS n FROM tickets WHERE user_id=? AND practice=1', user.id);
-  if (Number(used.n) >= T.assessment.maxPracticeTickets) return { error: 'You have used all your practice customers. Start the assessment when you are ready.', status: 429 };
+  if ((await practiceUsed(user.id)) >= T.assessment.maxPracticeTickets) return { error: 'You have used all your practice customers. Start the assessment when you are ready.', status: 429 };
   // In the candidate's ticket language when the admin fixed one, otherwise in the guide's language.
   const practiceLang = state.ticketLang !== 'mixed' ? state.ticketLang : lang === 'ar' ? 'ar' : 'en';
   // The practice customer of the candidate's region. Any of the region's customers if it has none.
@@ -1219,6 +1229,9 @@ export async function finishTicket(t, stage, user) {
     const out = await mutateTicket(t.id, (x) => {
       if (x.status !== 'open') return { abort: { error: 'This ticket has already been finished.', status: 409 } };
       changeStage(x, FINISH_STAGES.includes(stage) ? stage : 'RE', user);
+      // Recorded as on a graded ticket, in case an admin scores this practice customer later.
+      const r = x.ctx.reply;
+      x.ctx.pendingAtFinish = !r ? null : r.text || r.startedAt ? 'typing' : 'away';
       x.status = 'archived';
       x.finished_at = nowIso();
       x.customer_typing = 0;
@@ -1259,7 +1272,47 @@ export async function regradeTicket(id, user) {
   const t = await load(Number(id));
   if (!t) return { error: 'Ticket not found.', status: 404 };
   if (t.status !== 'grade_failed') return { error: 'Only a failed evaluation can be retried.', status: 409 };
+  // A practice ticket an admin chose to score is retried the same way it was first scored.
+  if (t.practice) return scorePracticeTicket(t.id, user);
   return finishTicket(t, null, user);
+}
+
+// An admin scores a practice customer, for a candidate who handled practice customers instead of
+// starting the assessment, so they need not come back to redo it. The ticket stays a practice ticket:
+// it never counts toward ticket assignment or an assessment, and the candidate never sees its score.
+// It is graded on the conversation as it is, like any finished ticket.
+export async function scorePracticeTicket(id, admin) {
+  const t = await load(Number(id));
+  if (!t) return { error: 'Ticket not found.', status: 404 };
+  if (!t.practice) return { error: 'This is not a practice ticket.', status: 409 };
+  const owner = await db.get('SELECT assessment_started_at FROM users WHERE id=?', t.user_id);
+  // Once the candidate has started, their assessment tickets are what counts.
+  if (owner?.assessment_started_at) return { error: 'This candidate has started the assessment, so their practice customers are not scored. Their assessment tickets are.', status: 409 };
+  if (t.status === 'creating') return { error: 'This practice customer is still connecting.', status: 409 };
+  if (!traineeWrote(t)) return { error: 'The candidate never replied to this customer, so there is nothing to score.', status: 400 };
+  const out = await mutateTicket(t.id, (x) => {
+    // Never scored: still open (the candidate left it), or put away. Or a failed scoring being retried.
+    // A practice customer left open is closed here, as it stands; the candidate's next write fails.
+    const unscored = (x.status === 'archived' || x.status === 'open') && !x.evaluation;
+    if (!x.practice || !(unscored || x.status === 'grade_failed')) return { abort: { error: 'This ticket has already been scored.', status: 409 } };
+    // What the customer was doing when it was closed, if the candidate's finish did not record it.
+    if (x.ctx.pendingAtFinish === undefined) {
+      const r = x.ctx.reply;
+      x.ctx.pendingAtFinish = !r ? null : r.text || r.startedAt ? 'typing' : 'away';
+    }
+    // Closed now if the candidate left it open. One the system put away keeps no finish time, so it
+    // still does not use up the candidate's practice allowance (PRACTICE_USED).
+    if (x.status === 'open') x.finished_at = nowIso();
+    x.status = 'grading';
+    x.evaluation = null;
+    x.customer_typing = 0;
+    x.ctx.reply = null;
+    x.ctx.scoredFromPractice = x.ctx.scoredFromPractice ?? { by: admin.displayName ?? admin.username ?? 'admin', at: nowIso() };
+    return undefined;
+  });
+  if (out.abort) return out.abort;
+  background(runGrading(t.id));
+  return { ok: true };
 }
 
 // A grading run can die with its serverless function, leaving the ticket 'grading' for good. The
@@ -1432,6 +1485,10 @@ function resultRow(t) {
     handoverFrom: t.ctx.handover?.fromUser ?? null,
     // An untimed practice customer, never graded. Shown to admins so practice work is never invisible.
     practice: Boolean(t.practice),
+    // A practice customer an admin chose to score (scorePracticeTicket).
+    practiceScored: Boolean(t.practice && t.ctx.scoredFromPractice),
+    // The candidate wrote to the customer, so there is something to score.
+    replied: traineeWrote(t),
   };
 }
 
@@ -1479,7 +1536,7 @@ export async function adminTicketList(limit = 150) {
   await recoverStaleGrading();
   const rows = await db.all(
     `SELECT t.*, u.username, u.display_name, (SELECT COUNT(*) FROM review_comments c WHERE c.ticket_id=t.id) AS comments
-     FROM tickets t JOIN users u ON u.id=t.user_id WHERE t.practice=0 AND t.status NOT IN ('creating') ORDER BY t.id DESC LIMIT ?`,
+     FROM tickets t JOIN users u ON u.id=t.user_id WHERE (t.practice=0 OR t.ctx_json LIKE '%"scoredFromPractice":%') AND t.status NOT IN ('creating') ORDER BY t.id DESC LIMIT ?`,
     limit,
   );
   return rows.map((r) => ({ ...resultRow(parse(r)), trainee: r.display_name, username: r.username, comments: Number(r.comments) }));
@@ -1487,11 +1544,12 @@ export async function adminTicketList(limit = 150) {
 
 export async function reviewTicket(ref) {
   await recoverStaleGrading();
-  const row = await db.get('SELECT t.*, u.username, u.display_name FROM tickets t JOIN users u ON u.id=t.user_id WHERE t.ref=?', String(ref));
+  const row = await db.get('SELECT t.*, u.username, u.display_name, u.assessment_started_at AS owner_started FROM tickets t JOIN users u ON u.id=t.user_id WHERE t.ref=?', String(ref));
   if (!row) return null;
   const t = parse(row);
   return {
-    ticket: { ...(await adminTicket(t.id)), trainee: row.display_name, username: row.username, handoverFromTicket: t.ctx.handover?.fromTicketId ?? null },
+    // ownerStarted: the candidate has started their assessment, so a practice customer can no longer be scored.
+    ticket: { ...(await adminTicket(t.id)), trainee: row.display_name, username: row.username, handoverFromTicket: t.ctx.handover?.fromTicketId ?? null, ownerStarted: Boolean(row.owner_started) },
     comments: await ticketComments(t.id),
     manual: await manualAssessment(t.id),
   };

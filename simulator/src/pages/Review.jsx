@@ -69,7 +69,8 @@ export default function Review() {
     );
   }
   const t = data.ticket;
-  const [statusLabel, statusTone] = STATUS[t.status] ?? [t.status, 'gray'];
+  // A practice customer is put away unscored unless an admin chose to score it.
+  const [statusLabel, statusTone] = t.practice && t.status === 'archived' && !t.evaluation ? ['Practice, not scored', 'orange'] : STATUS[t.status] ?? [t.status, 'gray'];
   // The ticket's market: its region, and the time zone its times show in, as the candidate saw them.
   const market = marketOf(t);
   return (
@@ -138,7 +139,8 @@ export default function Review() {
               <Tab value="manual" label={data.manual ? `Manual QA (${data.manual.score})` : 'Manual QA'} />
             </Tabs>
             {tab === 'evaluation' &&
-              (t.status === 'open' || t.status === 'queued' ? (
+              // A practice customer is never evaluated on finish; an open one can still be scored here.
+              ((t.status === 'open' && !t.practice) || t.status === 'queued' ? (
                 <Typography sx={{ color: c.label, fontSize: 14 }}>The ticket is still open. The evaluation runs when the trainee finishes it.</Typography>
               ) : (
                 <EvaluationTab ticket={t} retryUrl={`/api/admin/tickets/${t.id}/regrade`} onTicket={() => load()} />

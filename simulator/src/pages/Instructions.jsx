@@ -91,6 +91,8 @@ const TEXT = {
     practiceUsed: 'You have used all practice customers.',
     practiceNote: 'Practice customer: not timed or scored. Nothing here counts. When you are ready, press "Start the assessment".',
     practiceReady: 'When you are ready, start the assessment. Customers then arrive one by one and your answers are scored.',
+    readyTitle: 'Practice is done. Start your assessment',
+    readyBody: 'Your practice customer did not count. Your assessment has not started yet: it starts only when you press the button below. Customers then arrive one by one and your answers are scored.',
   },
   ar: {
     title: 'مرحبًا بك في التقييم',
@@ -145,6 +147,8 @@ const TEXT = {
     practiceUsed: 'استخدمت كل عملاء التدريب.',
     practiceNote: 'عميل تدريب: بدون وقت أو درجة، ولا شيء هنا يُحتسب. عندما تكون جاهزًا اضغط "ابدأ التقييم".',
     practiceReady: 'عندما تكون جاهزًا ابدأ التقييم. بعدها يصل العملاء واحدًا تلو الآخر وتُقيَّم إجاباتك.',
+    readyTitle: 'انتهى التدريب. ابدأ تقييمك',
+    readyBody: 'عميل التدريب لم يُحتسب. تقييمك لم يبدأ بعد، ولن يبدأ إلا عندما تضغط الزر أدناه. بعدها يصل العملاء واحدًا تلو الآخر وتُقيَّم إجاباتك.',
   },
 };
 
@@ -238,9 +242,28 @@ export function FinishedScreen({ state, lang, onLang }) {
 }
 
 // Before the assessment, when no practice customer is open: take the tour, or try a practice customer.
-export function PracticePanel({ state, tourDone, busy, lang, onLang, onTour, onPractice, onInstructions, onStart }) {
+// connecting: a practice customer is on its way, so practice is not over yet.
+export function PracticePanel({ state, tourDone, busy, connecting = false, lang, onLang, onTour, onPractice, onInstructions, onStart }) {
   const t = guideText(lang);
   const [confirm, setConfirm] = useState(false);
+  // Practice used up: the only way forward is the assessment, so the screen offers nothing else.
+  if (tourDone && onStart && state?.practiceLeft === 0 && !connecting) {
+    return (
+      <Box dir={lang === 'ar' ? 'rtl' : 'ltr'} sx={{ flex: 1, display: 'grid', placeItems: 'center', p: 2, overflowY: 'auto' }}>
+        <Box sx={{ textAlign: 'center', maxWidth: 520 }}>
+          <SchoolOutlined sx={{ fontSize: 44, color: c.label }} />
+          <Typography sx={{ fontWeight: 700, fontSize: 23, mt: 1 }}>{t.readyTitle}</Typography>
+          <Typography sx={{ color: c.label, fontSize: 15, mt: 1, mb: 2.5, lineHeight: 1.6 }}>{t.readyBody}</Typography>
+          <Button variant="contained" size="large" disabled={busy} onClick={() => setConfirm(true)} sx={{ bgcolor: c.dark, px: 4, py: 1.4, fontSize: 16, '&:hover': { bgcolor: '#000' } }}>{t.start}</Button>
+          <Box sx={{ mt: 2, mb: 2 }}>
+            <Button onClick={onInstructions} sx={{ color: c.text }}>{t.instructions}</Button>
+          </Box>
+          <LangSwitch lang={lang} onLang={onLang} />
+        </Box>
+        <StartDialog open={confirm} state={state} lang={lang} busy={busy} onCancel={() => setConfirm(false)} onStart={() => { setConfirm(false); onStart(); }} />
+      </Box>
+    );
+  }
   return (
     <Box dir={lang === 'ar' ? 'rtl' : 'ltr'} sx={{ flex: 1, display: 'grid', placeItems: 'center', p: 2, overflowY: 'auto' }}>
       <Box sx={{ textAlign: 'center', maxWidth: 500 }}>

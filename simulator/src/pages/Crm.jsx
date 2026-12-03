@@ -514,6 +514,8 @@ export default function Crm({ user, onSignedOut }) {
     try {
       const d = await api.post('/api/practice', { lang: guideLang });
       mutation.current += 1;
+      // One practice customer fewer, so the screen after it offers only Start when none are left.
+      setAssessment((a) => (a ? { ...a, practiceLeft: Math.max(0, (a.practiceLeft ?? 1) - 1) } : a));
       seenRefs.current.add(d.ticket.ref);
       setTickets((list) => [...(list ?? []).filter((x) => x.id !== d.ticket.id), d.ticket]);
       openTicket(d.ticket);
@@ -597,7 +599,7 @@ export default function Crm({ user, onSignedOut }) {
         mutation.current += 1;
         finishedRefs.current.add(ticket.ref);
         setTickets((list) => list?.filter((x) => x.id !== ticket.id) ?? list);
-        setInfo(ticket.practice ? 'Practice ticket closed. Nothing was scored. When you are ready, press "Start the assessment".' : 'Ticket finished. The next customer will be assigned to you shortly.');
+        setInfo(ticket.practice ? 'Practice done. It did not count. Your assessment starts when you press "Start the assessment".' : 'Ticket finished. The next customer will be assigned to you shortly.');
       }
     } catch (err) {
       setError(err.message);
@@ -755,6 +757,7 @@ export default function Crm({ user, onSignedOut }) {
           state={assessment}
           tourDone={Boolean(assessment.tourDone)}
           busy={creating || busyStart}
+          connecting={creating || incoming}
           lang={guideLang}
           onLang={setGuideLang}
           onTour={() => setTourStart((n) => n + 1)}
@@ -836,11 +839,11 @@ export default function Crm({ user, onSignedOut }) {
       {isAdmin && <MyResults open={resultsOpen} onClose={() => setResultsOpen(false)} />}
       <TourHost
         page="crm"
-        steps={crmTour(isAdmin ? 'en' : guideLang, { assistant: isAdmin || Boolean(assessment?.kbAssistant), maxAtOnce: assessment?.maxAtOnce ?? 1, simple, started: isAdmin || Boolean(assessment?.started) })}
+        steps={crmTour(isAdmin ? 'en' : guideLang, { assistant: isAdmin || Boolean(assessment?.kbAssistant), maxAtOnce: assessment?.maxAtOnce ?? 1, simple, started: isAdmin || Boolean(assessment?.started), practiceLeft: assessment?.practiceLeft ?? 1 })}
         ready={tickets !== null && !showGuide && !finished}
         onRunning={onTourRunning}
         onFirstRunDone={onFirstRunDone}
-        doneLabel={notStarted ? g.tourDone : undefined}
+        doneLabel={notStarted && (assessment?.practiceLeft ?? 0) > 0 ? g.tourDone : undefined}
         isAdmin={isAdmin}
         startSignal={tourStart}
         lang={isAdmin ? 'en' : guideLang}

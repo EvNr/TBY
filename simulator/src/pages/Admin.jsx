@@ -1,6 +1,6 @@
 // Admin: grant and remove trainee access, build and assign assessments, see results, manage admins,
 // review training values.
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
 import Paper from '@mui/material/Paper';
@@ -177,8 +177,14 @@ function AddTraineesDialog({ open, onClose, onCreated }) {
   );
 }
 
+// A practice customer as the admin sees it: scored by an admin, being scored, or not scored.
+const practiceLabel = (r) => (r.score !== null && r.score !== undefined ? 'Practice, scored by an admin' : r.status === 'grading' ? 'Practice, being scored' : r.status === 'grade_failed' ? 'Practice, scoring failed' : 'Practice, not scored');
+// A practice customer that has a reply and no score yet: left open, put away, or a failed scoring.
+const canScore = (r) => r.practice && r.replied && (r.score === null || r.score === undefined) && ['open', 'archived', 'grade_failed'].includes(r.status);
+
 // One row per ticket. Review opens the full conversation, where comments are pinned for the trainee.
-function TicketRows({ rows, showTrainee }) {
+// onScore, when given, offers to score a practice customer that was never scored.
+function TicketRows({ rows, showTrainee, onScore, scoring }) {
   return (
     <TableContainer sx={{ border: `1px solid ${c.line}`, borderRadius: 2 }}>
       <Table size="small">
@@ -193,7 +199,7 @@ function TicketRows({ rows, showTrainee }) {
             <TableRow key={r.id} hover>
               {showTrainee && <TableCell sx={{ fontWeight: 500 }}>{r.trainee}</TableCell>}
               <TableCell>
-                {r.practice && <Chip size="small" label="Practice, not scored" sx={{ bgcolor: c.orangeBg, color: c.orange, fontWeight: 600, mr: 1, mb: 0.25 }} />}
+                {r.practice && <Chip size="small" label={practiceLabel(r)} sx={{ bgcolor: r.score !== null && r.score !== undefined ? c.blueBg : c.orangeBg, color: r.score !== null && r.score !== undefined ? c.blue : c.orange, fontWeight: 600, mr: 1, mb: 0.25 }} />}
                 {r.title}
                 {r.handoverFrom && <Typography sx={{ fontSize: 12.5, color: c.label }}>Handover from {r.handoverFrom}</Typography>}
               </TableCell>
@@ -205,11 +211,16 @@ function TicketRows({ rows, showTrainee }) {
               </TableCell>
               <TableCell>{fmtDmyTime(r.openedAt)}</TableCell>
               <TableCell align="right" sx={{ fontWeight: 600 }}>
-                {r.score ?? '—'}
+                {r.status === 'grading' ? <Typography component="span" sx={{ fontSize: 13, color: c.label }}>Scoring…</Typography> : r.status === 'grade_failed' ? <Typography component="span" sx={{ fontSize: 13, color: c.red }}>Failed</Typography> : r.score ?? '—'}
                 {r.capped && <Typography sx={{ fontSize: 12, color: c.orange, fontWeight: 500 }}>capped</Typography>}
               </TableCell>
               <TableCell align="right">{r.comments ?? '—'}</TableCell>
-              <TableCell align="right"><Button size="small" component={RouterLink} to={`/admin/ticket/${r.ref}`}>Review</Button></TableCell>
+              <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                {onScore && canScore(r) && (
+                  <Button size="small" disabled={Boolean(scoring)} onClick={() => onScore(r)} sx={{ mr: 0.5 }}>{scoring === r.id ? 'Scoring…' : r.status === 'grade_failed' ? 'Retry scoring' : 'Score it'}</Button>
+                )}
+                <Button size="small" component={RouterLink} to={`/admin/ticket/${r.ref}`}>Review</Button>
+              </TableCell>
             </TableRow>
           ))}
         </TableBody>
@@ -218,19 +229,80 @@ function TicketRows({ rows, showTrainee }) {
   );
 }
 
-function ResultsDialog({ trainee, onClose }) {
+function ResultsDialog({ trainee, onClose, onChanged }) {
   const [rows, setRows] = useState(null);
+  const [ask, setAsk] = useState(null);
+  const [scoring, setScoring] = useState(null);
+  const [error, setError] = useState('');
+  // A failed refresh keeps the rows already shown; only a failed first load shows none.
+  const load = useCallback(() => api.get(`/api/admin/trainees/${trainee.id}/results`).then((d) => setRows(d.results)).catch((e) => {
+    setRows((x) => x ?? []);
+    setError(e.message);
+  }), [trainee]);
   useEffect(() => {
-    if (trainee) api.get(`/api/admin/trainees/${trainee.id}/results`).then((d) => setRows(d.results)).catch(() => setRows([]));
-  }, [trainee]);
+    if (trainee) load();
+  }, [trainee, load]);
+  // While a ticket is being scored, look again every few seconds until the score is in, then
+  // refresh the Trainees page so its average includes it.
+  const busy = (rows ?? []).some((r) => r.status === 'grading');
+  const wasBusy = useRef(false);
+  // A score was asked for here, so the Trainees page is refreshed when the dialog closes too.
+  const scored = useRef(false);
+  const close = () => {
+    if (scored.current) onChanged?.();
+    onClose();
+  };
+  useEffect(() => {
+    if (wasBusy.current && !busy) onChanged?.();
+    wasBusy.current = busy;
+    if (!busy) return undefined;
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, [busy, load, onChanged]);
+  async function score(r) {
+    setAsk(null);
+    setScoring(r.id);
+    setError('');
+    try {
+      await api.post(`/api/admin/tickets/${r.id}/score-practice`);
+      scored.current = true;
+      await load();
+      onChanged?.();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setScoring(null);
+    }
+  }
   if (!trainee) return null;
+  // Practice is scored only for a candidate who never started: after that, the assessment counts.
+  const scorable = !trainee.startedAt;
+  const unscored = scorable ? (rows ?? []).filter(canScore) : [];
   return (
-    <Dialog open onClose={onClose} fullWidth maxWidth="lg">
+    <Dialog open onClose={close} fullWidth maxWidth="lg">
       <DialogTitle sx={{ fontWeight: 600 }}>{trainee.displayName}: tickets and scores</DialogTitle>
       <DialogContent>
-        {!rows ? <LinearProgress /> : rows.length === 0 ? <Typography sx={{ color: c.label }}>No tickets yet.</Typography> : <TicketRows rows={rows} />}
+        {error && <Alert severity="error" sx={{ mb: 1.5 }} onClose={() => setError('')}>{error}</Alert>}
+        {unscored.length > 0 && (
+          <Alert severity="info" sx={{ mb: 1.5 }}>
+            This candidate handled practice customers but never started the assessment. Practice is not scored on its own. Use Score it to grade a practice conversation like an assessment ticket, so the candidate does not need to come back.
+          </Alert>
+        )}
+        {!rows ? <LinearProgress /> : rows.length === 0 ? <Typography sx={{ color: c.label }}>No tickets yet.</Typography> : <TicketRows rows={rows} onScore={scorable ? setAsk : undefined} scoring={scoring} />}
       </DialogContent>
-      <DialogActions><Button onClick={onClose} sx={{ color: c.text }}>Close</Button></DialogActions>
+      <DialogActions><Button onClick={close} sx={{ color: c.text }}>Close</Button></DialogActions>
+      <Dialog open={Boolean(ask)} onClose={() => setAsk(null)} maxWidth="xs" fullWidth>
+        <DialogTitle sx={{ fontWeight: 600 }}>Score this practice customer?</DialogTitle>
+        <DialogContent>
+          <Typography sx={{ fontSize: 14.5, lineHeight: 1.6 }}>
+            The conversation is graded as it is, like an assessment ticket. If the candidate still has this customer open, it closes for them. The score shows here, on the Trainees page and in Tickets. The candidate does not see it. This cannot be undone.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setAsk(null)} sx={{ color: c.text }}>Cancel</Button>
+          <Button variant="contained" onClick={() => score(ask)} sx={{ bgcolor: c.dark, '&:hover': { bgcolor: '#000' } }}>Score it</Button>
+        </DialogActions>
+      </Dialog>
     </Dialog>
   );
 }
@@ -432,6 +504,7 @@ function LanguageCell({ trainee, onSaved, onError }) {
 const PROGRESS = {
   not_started: ['Not started', c.soft, c.label],
   practice_only: ['Practice only', c.orangeBg, c.orange],
+  practice_scored: ['Scored from practice', c.blueBg, c.blue],
   in_progress: ['In progress', c.greenBg, c.green],
   time_up: ['Time ran out', c.orangeBg, c.orange],
   finished: ['Finished', c.soft, c.text],
@@ -541,6 +614,11 @@ function TraineesPanel() {
                         {t.practiceTickets} practice {t.practiceTickets === 1 ? 'customer' : 'customers'}, never pressed Start
                       </Typography>
                     )}
+                    {t.progress === 'practice_scored' && (
+                      <Typography sx={{ fontSize: 12.5, color: c.blue, mt: 0.25 }}>
+                        {t.practiceScored} of {t.practiceTickets} practice {t.practiceTickets === 1 ? 'customer' : 'customers'} scored, never pressed Start
+                      </Typography>
+                    )}
                   </TableCell>
                   <TableCell>{t.lastActiveAt ? fmtDmyTime(t.lastActiveAt) : 'Never'}</TableCell>
                   <TableCell align="right">{t.assessmentTickets ? `${t.assessmentReceived ?? t.tickets} of ${t.assessmentTickets}` : t.tickets}</TableCell>
@@ -565,7 +643,7 @@ function TraineesPanel() {
       )}
       <AddTraineesDialog open={adding} onClose={() => setAdding(false)} onCreated={(created) => { setAdding(false); setCreds(created); load(); }} />
       <CredentialsDialog key={creds?.[0]?.username ?? 'none'} creds={creds} onClose={() => setCreds(null)} />
-      <ResultsDialog key={results?.id ?? 'none'} trainee={results} onClose={() => setResults(null)} />
+      <ResultsDialog key={results?.id ?? 'none'} trainee={results} onClose={() => setResults(null)} onChanged={load} />
     </Paper>
   );
 }
